@@ -23,7 +23,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     sync::{
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         Arc, LazyLock, OnceLock,
     },
     time::{Duration, Instant},
@@ -121,6 +121,8 @@ fn binding_descriptors<'js>(ctx: &Ctx<'js>, grants: &Grants) -> rquickjs::Result
 
 #[derive(Default)]
 struct Responder {
+    /// Set once the deadline has interrupted this request.
+    interrupted: Arc<AtomicBool>,
     request_body: Option<(SharedBody, tokio::runtime::Handle)>,
     reply: Option<oneshot::Sender<HttpResponse>>,
     chunks: Option<mpsc::Sender<Result<Frame<Data>, BoxError>>>,
@@ -153,6 +155,13 @@ impl Responder {
 
     fn respond(&mut self, response: Result<HttpResponse>) {
         if let Some(reply) = self.reply.take() {
+            // Frameworks can catch the interruption and answer with their own
+            // error page: it is still a timeout.
+            let response = if self.interrupted.load(Relaxed) {
+                Ok(plain(504, "Gateway Timeout"))
+            } else {
+                response
+            };
             let response = response.unwrap_or_else(|e| {
                 eprintln!("invalid response: {e:#}");
                 plain(500, "Internal Server Error")
@@ -230,6 +239,7 @@ pub struct Engine {
     host: Rc<Host>,
     heap: Arc<HeapStats>,
     deadline: Arc<AtomicU64>,
+    interrupted: Arc<AtomicBool>,
     timeout: Duration,
     failed: bool,
 }
@@ -251,9 +261,16 @@ impl Engine {
                 .context("cannot create the JS runtime (memory limit too low?)")?;
         runtime.set_max_stack_size(MAX_JS_STACK).await;
         let deadline = Arc::new(AtomicU64::new(now_ms() + timeout.as_millis() as u64));
-        let watched = deadline.clone();
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let (watched, fired) = (deadline.clone(), interrupted.clone());
         runtime
-            .set_interrupt_handler(Some(Box::new(move || now_ms() > watched.load(Relaxed))))
+            .set_interrupt_handler(Some(Box::new(move || {
+                let late = now_ms() > watched.load(Relaxed);
+                if late {
+                    fired.store(true, Relaxed);
+                }
+                late
+            })))
             .await;
         runtime
             .set_host_promise_rejection_tracker(Some(Box::new(
@@ -322,6 +339,7 @@ impl Engine {
             host,
             heap,
             deadline,
+            interrupted,
             timeout,
             failed: false,
         })
@@ -329,7 +347,10 @@ impl Engine {
 
     /// Whether this engine must be discarded.
     pub fn unhealthy(&self) -> bool {
-        self.failed || self.host.uncaught.get() || self.heap.exhausted.load(Relaxed)
+        self.failed
+            || self.interrupted.load(Relaxed)
+            || self.host.uncaught.get()
+            || self.heap.exhausted.load(Relaxed)
     }
 
     /// Runs one request, replying as soon as the response head is known, and
@@ -341,6 +362,7 @@ impl Engine {
     ) -> Result<()> {
         let responder = Rc::new(RefCell::new(Responder {
             reply: Some(reply),
+            interrupted: self.interrupted.clone(),
             ..Responder::default()
         }));
         let too_large = Rc::new(Cell::new(false));

@@ -73,8 +73,8 @@ at most); `SIGHUP` reloads the configuration and bundles, keeping the running
 version if the new one fails.
 
 A compiled `server` takes no arguments, targets the platform it was built on,
-reads `env` bindings from its environment, and resolves database paths against
-its own directory.
+reads `env` bindings from its environment, and resolves database and files paths
+against its own directory.
 
 ## Configuration
 
@@ -106,6 +106,7 @@ bindings.DB = { sqlite = "data/api.sqlite" }
 bindings.PASSWORDS = { argon2id = {} }   # memory_kib, iterations, parallelism
 bindings.AUTH = { service = "auth" }
 bindings.API_KEY = { env = "API_KEY" }
+bindings.UPLOADS = { files = "data/uploads" }
 ```
 
 ## Bindings
@@ -116,6 +117,22 @@ bindings.API_KEY = { env = "API_KEY" }
 | `argon2id` | `env.PASSWORDS.hash(password)` → PHC string; `verify(password, phc)` → boolean |
 | `service` | `env.AUTH.fetch(request)`, in process; cycles are refused at startup |
 | `env` | the variable's value, as a string |
+| `files` | `env.UPLOADS.put(key, value)` → `{ key, size }`; `get(key)` → a body (`text()`, `json()`, `bytes()`, `arrayBuffer()`, `body`) with `size` and `modified`, or `null`; `delete(key)` → boolean; `list(prefix?)` → `{ objects: [{ key, size, modified }], truncated }` |
+
+A `files` binding is one directory. Keys are relative paths (`avatars/ada.png`);
+parent directories are created. `put` takes a string, bytes, `Blob` or
+`ReadableStream`, streams it to disk and replaces the file atomically. Uploads
+are bounded by `max_body_mb`:
+
+```ts
+app.put('/avatars/:id', async (c) => c.json(await c.env.UPLOADS.put(`avatars/${c.req.param('id')}`, c.req.raw.body!)))
+app.get('/avatars/:id', async (c) => {
+  const file = await c.env.UPLOADS.get(`avatars/${c.req.param('id')}`)
+  return file ? new Response(file.body, { headers: { 'content-type': 'image/png' } }) : c.notFound()
+})
+```
+
+No content type is stored. `list` returns at most 1000 files.
 
 Drizzle works through `drizzle-orm/sqlite-proxy`, including `batch` and
 `transaction`. Its file-based migrator needs Node: embed the SQL instead, as
@@ -165,6 +182,13 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
   are interrupted after 10 s and results capped at 32 MiB.
 - `crypto.subtle` runs on the JS thread and cannot be interrupted mid-call: do
   not let clients choose PBKDF2 iteration counts.
+- A `files` binding cannot reach outside its directory (`cap-std`), nor share it
+  with another binding, a database, a bundle or the configuration: startup
+  refuses such a layout. Keys come from your app: do not let a client choose
+  one without checking whose file it is.
+- There is **no disk quota**. A service that fills the disk breaks every
+  service's database writes.
+- A process killed during an upload leaves a hidden `.upload-*` file behind.
 - A bug that panics the host process takes every service down
   (`panic = "abort"`): run it under a supervisor.
 

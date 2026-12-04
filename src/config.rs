@@ -115,6 +115,7 @@ pub enum Binding {
     Argon2id(Argon2Params),
     Service(String),
     Env(String),
+    Files(PathBuf),
 }
 
 /// Defaults follow the OWASP Argon2id recommendation (m=19 MiB, t=2, p=1).
@@ -274,10 +275,10 @@ entry = "a.js"
     #[test]
     fn parses_every_binding_kind() {
         let c = Config::parse(&format!(
-            "{BASE}bindings.DB = {{ sqlite = \"d.sqlite\" }}\nbindings.P = {{ argon2id = {{}} }}\nbindings.E = {{ env = \"HOME\" }}\n"
+            "{BASE}bindings.DB = {{ sqlite = \"d.sqlite\" }}\nbindings.P = {{ argon2id = {{}} }}\nbindings.E = {{ env = \"HOME\" }}\nbindings.F = {{ files = \"f\" }}\n"
         ))
         .unwrap();
-        assert_eq!(c.services[0].bindings.len(), 3);
+        assert_eq!(c.services[0].bindings.len(), 4);
     }
 
     #[test]

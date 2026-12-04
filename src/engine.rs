@@ -100,6 +100,7 @@ fn binding_descriptors<'js>(ctx: &Ctx<'js>, grants: &Grants) -> rquickjs::Result
                 Binding::Argon2id(_) => "argon2id",
                 Binding::Service(_) => "service",
                 Binding::Env(_) => "env",
+                Binding::Files(_) => "files",
             },
         )?;
         if let Some(value) = grants.vars.get(name) {
@@ -400,6 +401,7 @@ impl Engine {
         let expired = outcome.is_err() || now_ms() > self.deadline.load(Relaxed);
         self.deadline.store(u64::MAX, Relaxed);
         self.host.session.finish_request();
+        self.host.files.finish_request();
 
         let result = match outcome {
             Ok(result) => result,

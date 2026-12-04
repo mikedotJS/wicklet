@@ -3,6 +3,7 @@
 //! exposed as globals.
 
 pub mod db;
+pub mod files;
 pub mod net;
 pub mod password;
 
@@ -33,6 +34,7 @@ pub struct Grants {
     /// Values of `env` bindings, resolved at startup.
     pub vars: BTreeMap<String, String>,
     pub dbs: HashMap<String, db::Db>,
+    pub stores: HashMap<String, files::Store>,
     pub outbound: net::Outbound,
     pub registry: Arc<Registry>,
     pub main: tokio::runtime::Handle,
@@ -42,6 +44,7 @@ pub struct Grants {
 pub struct Host {
     pub grants: Arc<Grants>,
     pub session: db::Session,
+    pub files: OpenFiles,
     /// Set when JS reports an error nothing caught; the engine is recycled.
     pub uncaught: Cell<bool>,
     timers: RefCell<HashMap<u32, oneshot::Sender<()>>>,
@@ -53,6 +56,7 @@ impl Host {
         Rc::new(Self {
             grants,
             session,
+            files: OpenFiles::default(),
             uncaught: Cell::new(false),
             timers: RefCell::default(),
         })
@@ -63,6 +67,39 @@ impl Host {
             Some(Binding::Argon2id(params)) => Ok(*params),
             _ => bail!("binding denied: {binding}"),
         }
+    }
+
+    fn store(&self, binding: &str) -> Result<files::Store> {
+        let store = self.grants.stores.get(binding);
+        store.cloned().context("files binding denied")
+    }
+
+    /// Runs filesystem work off the JS thread.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.grants.main.spawn_blocking(work).await?
+    }
+
+    async fn file_write(&self, id: u32, bytes: Vec<u8>) -> Result<()> {
+        let upload = self.files.upload(id)?;
+        let mut slot = upload.writer.lock().await;
+        let mut writer = slot.take().context("upload is closed")?;
+        // A failed write drops the writer, which removes the partial file.
+        *slot = Some(
+            self.blocking(move || writer.write(&bytes).map(|()| writer))
+                .await?,
+        );
+        Ok(())
+    }
+
+    async fn file_commit(&self, id: u32) -> Result<f64> {
+        let upload = self.files.take(id)?;
+        let writer = upload.writer.lock().await.take();
+        let writer = writer.context("upload is closed")?;
+        let size = self.blocking(move || writer.commit()).await?;
+        Ok(size as f64)
     }
 
     async fn service(
@@ -94,6 +131,87 @@ impl Host {
         let body = body.map_or_else(net::empty, net::full);
         let response = pool.call(request.body(body)?).await;
         Ok(NetResponse::new(response, url))
+    }
+}
+
+/// A file being uploaded. The ticket keeps the request open until the app has
+/// committed or dropped it, awaited or not.
+struct Upload {
+    writer: Mutex<Option<files::Writer>>,
+    _ticket: db::Ticket,
+}
+
+/// What the current request has open in `files` bindings.
+#[derive(Default)]
+pub struct OpenFiles {
+    next: Cell<u32>,
+    uploads: RefCell<HashMap<u32, Rc<Upload>>>,
+    readers: RefCell<Vec<SharedBody>>,
+}
+
+impl OpenFiles {
+    fn add(&self, writer: files::Writer, ticket: db::Ticket) -> u32 {
+        let id = self.next.get().wrapping_add(1);
+        self.next.set(id);
+        let upload = Upload {
+            writer: Mutex::new(Some(writer)),
+            _ticket: ticket,
+        };
+        self.uploads.borrow_mut().insert(id, Rc::new(upload));
+        id
+    }
+
+    fn upload(&self, id: u32) -> Result<Rc<Upload>> {
+        let upload = self.uploads.borrow().get(&id).cloned();
+        upload.context("upload is closed")
+    }
+
+    fn take(&self, id: u32) -> Result<Rc<Upload>> {
+        let upload = self.uploads.borrow_mut().remove(&id);
+        upload.context("upload is closed")
+    }
+
+    /// Discards unfinished uploads and closes files nobody read to the end.
+    pub fn finish_request(&self) {
+        self.uploads.borrow_mut().clear();
+        for reader in self.readers.borrow_mut().drain(..) {
+            if let Ok(mut body) = reader.try_lock() {
+                *body = None;
+            }
+        }
+    }
+}
+
+/// `[size, modified, read]`, or `null` for a missing file.
+struct Opened(Option<(files::Info, SharedBody)>);
+
+impl<'js> IntoJs<'js> for Opened {
+    fn into_js(self, ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        let Some((info, body)) = self.0 else {
+            return Ok(Value::new_null(ctx.clone()));
+        };
+        let out = Array::new(ctx.clone())?;
+        out.set(0, info.size as f64)?;
+        out.set(1, info.modified as f64)?;
+        out.set(2, reader(ctx, body, |_| {})?)?;
+        Ok(out.into_value())
+    }
+}
+
+impl<'js> IntoJs<'js> for files::Listing {
+    fn into_js(self, ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        let objects = Array::new(ctx.clone())?;
+        for (i, (key, info)) in self.objects.into_iter().enumerate() {
+            let object = Object::new(ctx.clone())?;
+            object.set("key", key)?;
+            object.set("size", info.size as f64)?;
+            object.set("modified", info.modified as f64)?;
+            objects.set(i, object)?;
+        }
+        let out = Object::new(ctx.clone())?;
+        out.set("objects", objects)?;
+        out.set("truncated", self.truncated)?;
+        Ok(out.into_value())
     }
 }
 
@@ -509,6 +627,103 @@ pub fn object<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> rquickjs::Result<Object<'
                 }
             },
         )),
+    )?;
+
+    let h = host.clone();
+    object.set(
+        "fileGet",
+        Func::from(Async(move |binding: String, key: String| {
+            let h = h.clone();
+            let ticket = h.session.ticket();
+            async move {
+                let _ticket = ticket;
+                let run = async {
+                    let store = h.store(&binding)?;
+                    let found = h.blocking(move || store.get(&key)).await?;
+                    Ok(Opened(found.map(|(info, body)| {
+                        let body = shared(body);
+                        h.files.readers.borrow_mut().push(body.clone());
+                        (info, body)
+                    })))
+                };
+                Reply(run.await)
+            }
+        })),
+    )?;
+
+    let h = host.clone();
+    object.set(
+        "fileCreate",
+        Func::from(Async(move |binding: String, key: String| {
+            let h = h.clone();
+            let ticket = h.session.ticket();
+            async move {
+                let run = async {
+                    let store = h.store(&binding)?;
+                    let writer = h.blocking(move || store.create(&key)).await?;
+                    Ok(h.files.add(writer, ticket))
+                };
+                Reply(run.await)
+            }
+        })),
+    )?;
+
+    let h = host.clone();
+    object.set(
+        "fileWrite",
+        Func::from(Async(move |id: u32, bytes: Bytes| {
+            let h = h.clone();
+            async move { Reply(h.file_write(id, bytes.0.unwrap_or_default()).await) }
+        })),
+    )?;
+
+    let h = host.clone();
+    object.set(
+        "fileCommit",
+        Func::from(Async(move |id: u32| {
+            let h = h.clone();
+            async move { Reply(h.file_commit(id).await) }
+        })),
+    )?;
+
+    let h = host.clone();
+    object.set(
+        "fileAbort",
+        Func::from(move |id: u32| drop(h.files.take(id))),
+    )?;
+
+    let h = host.clone();
+    object.set(
+        "fileDelete",
+        Func::from(Async(move |binding: String, key: String| {
+            let h = h.clone();
+            let ticket = h.session.ticket();
+            async move {
+                let _ticket = ticket;
+                let run = async {
+                    let store = h.store(&binding)?;
+                    h.blocking(move || store.delete(&key)).await
+                };
+                Reply(run.await)
+            }
+        })),
+    )?;
+
+    let h = host.clone();
+    object.set(
+        "fileList",
+        Func::from(Async(move |binding: String, prefix: String| {
+            let h = h.clone();
+            let ticket = h.session.ticket();
+            async move {
+                let _ticket = ticket;
+                let run = async {
+                    let store = h.store(&binding)?;
+                    h.blocking(move || store.list(&prefix)).await
+                };
+                Reply(run.await)
+            }
+        })),
     )?;
 
     object.set(

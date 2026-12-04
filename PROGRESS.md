@@ -21,6 +21,7 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 | Argon2id (`hash`/`verify`, paramètres configurables) | Testé | `e2e/http.rs` |
 | `fetch` sortant : allowlist, délai, taille maximale, redirections | Testé | amont local ; HTTPS réel vérifié à la main le 2026-12-04 (example.com, macOS et Linux musl statique), sans test automatisé |
 | Service bindings en mémoire | Testé | |
+| Binding `files` (ajout hors spec, demandé le 2026-12-04) | Testé | `e2e/files.rs` |
 | Config TOML, routage hôte puis chemin | Testé | dont l'exemple exact de la spec |
 | Pool d'instances, file d'attente, 503 | Testé | |
 | Limite mémoire, recyclage, isolation entre services | Testé | dont saturation du tas autour des API natives |

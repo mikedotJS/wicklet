@@ -325,6 +325,17 @@ class Body {
   }
 }
 
+/** What a `files` binding returns: a body with the file's size and date. */
+export class StoredFile extends Body {
+  constructor([size, modified, read]) {
+    super()
+    this.size = size
+    this.modified = new Date(modified)
+    this._setBody(nativeSource(read))
+  }
+  get headers() { return new Headers() }
+}
+
 const METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'])
 // Never aborted; only built if someone asks.
 let idleSignal

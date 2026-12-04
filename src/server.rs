@@ -3,7 +3,7 @@
 use crate::{
     config::{self, Config},
     engine::{plain, HttpResponse, Script},
-    host::net,
+    host::{files, net},
     metrics,
     pool::{self, Pool, Registry},
 };
@@ -122,6 +122,8 @@ pub async fn build_pools(
             .with_context(|| format!("no bundle for service `{}`", service.name))?;
         prepared.push((service, grants, script.clone()));
     }
+    // After every database and directory exists, so that paths resolve.
+    files::check_isolation(&loaded.config, &loaded.base)?;
     let starting = prepared
         .into_iter()
         .map(|(service, grants, script)| async move {

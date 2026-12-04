@@ -50,6 +50,12 @@ implementation departs from it.
 - **`crypto.subtle` methods are wrapped** to match algorithm names regardless of
   case and to accept the string form in `wrapKey`/`unwrapKey`: `llrt_crypto`
   does neither.
+- **A `files` binding was added** (2026-12-04, asked by the owner; not in the
+  spec, which excludes `node:fs`: this is not it). Shaped like the other
+  bindings and Workers' object stores (`get`/`put`/`delete`/`list`) rather than
+  a POSIX API. Confinement is `cap-std`'s, not path checks of our own.
+  Un-awaited writes finish before the request ends, like queries. No quota:
+  accounting was not worth it without a need.
 - **Timers are ours.** `llrt_timers` keeps callbacks in process globals, which a
   discarded runtime would leave behind.
 - **Argon2 verification has a cost ceiling** (4× configured, at least 256 MiB /

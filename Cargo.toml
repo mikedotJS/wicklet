@@ -21,7 +21,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 rquickjs = { version = "0.11", features = ["futures", "macro", "allocator"] }
 rusqlite = { version = "0.37", features = ["bundled", "limits", "hooks"] }
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "net", "signal", "sync", "time"] }
 toml = "1"
 tracing = "0.1"
 
@@ -39,6 +39,9 @@ llrt_util = "=0.8.1-beta"
 rsa = "=0.10.0-rc.18"
 pkcs1 = "=0.8.0-rc.4"
 tokio-io-timeout = "1"
+# `files` bindings: path resolution that cannot leave the directory.
+cap-std = "4"
+tokio-util = { version = "0.7", features = ["io"] }
 
 [build-dependencies]
 rquickjs = "0.11"

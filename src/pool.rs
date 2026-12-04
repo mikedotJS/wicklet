@@ -4,7 +4,7 @@ use crate::{
     alloc::HeapStats,
     config::{self, Binding},
     engine::{plain, Engine, HttpRequest, HttpResponse, Script},
-    host::{db, net, password, Grants},
+    host::{db, files, net, password, Grants},
 };
 use anyhow::{bail, Context as _, Result};
 use std::{
@@ -78,6 +78,7 @@ pub fn grants(
 ) -> Result<Arc<Grants>> {
     let mut dbs = HashMap::new();
     let mut vars = BTreeMap::new();
+    let mut stores = HashMap::new();
     for (name, binding) in &service.bindings {
         match binding {
             Binding::Sqlite(path) => {
@@ -102,6 +103,9 @@ pub fn grants(
             }
             Binding::Argon2id(params) => password::validate(*params)?,
             Binding::Service(_) => {}
+            Binding::Files(path) => {
+                stores.insert(name.clone(), files::Store::open(&base.join(path))?);
+            }
         }
     }
     let outbound = net::Outbound::new(
@@ -113,6 +117,7 @@ pub fn grants(
         bindings: service.bindings.clone(),
         vars,
         dbs,
+        stores,
         outbound,
         registry: registry.clone(),
         main: main.clone(),

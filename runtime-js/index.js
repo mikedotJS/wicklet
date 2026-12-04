@@ -8,7 +8,9 @@ import {
   WritableStreamDefaultWriter,
 } from 'web-streams-polyfill'
 import structuredClonePolyfill from '@ungap/structured-clone'
-import { FormData, Headers, Request, Response, asBytes, nativeSource, useMultipartParser } from './fetch-classes.js'
+import {
+  FormData, Headers, Request, Response, StoredFile, asBytes, nativeSource, useMultipartParser,
+} from './fetch-classes.js'
 
 const define = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: false })
 
@@ -164,6 +166,26 @@ globalThis.__init = (native, descriptors) => {
     return Response.received(raw, request.method, url)
   }
 
+  // --- files ----------------------------------------------------------------
+  async function put(binding, key, value) {
+    if (value === null || value === undefined) throw new TypeError('put() needs a value')
+    // `Response` turns every accepted kind of value into one byte stream.
+    const body = new Response(value).body
+    const id = await native.fileCreate(binding, key)
+    try {
+      const reader = body.getReader()
+      for (;;) {
+        const { value: chunk, done } = await reader.read()
+        if (done) break
+        await native.fileWrite(id, asBytes(chunk))
+      }
+      return { key, size: await native.fileCommit(id) }
+    } catch (error) {
+      native.fileAbort(id)
+      throw error
+    }
+  }
+
   // --- bindings -------------------------------------------------------------
   const env = {}
   for (const [name, { kind, value }] of Object.entries(descriptors)) {
@@ -172,6 +194,20 @@ globalThis.__init = (native, descriptors) => {
       env[name] = Object.freeze({
         query: (sql, params = [], method = 'all') => native.query(name, sql, params, method),
         batch: (statements) => native.batch(name, statements),
+      })
+    } else if (kind === 'files') {
+      env[name] = Object.freeze({
+        async get(key) {
+          const raw = await native.fileGet(name, String(key))
+          return raw === null ? null : new StoredFile(raw)
+        },
+        put: (key, value) => put(name, String(key), value),
+        delete: (key) => native.fileDelete(name, String(key)),
+        async list(prefix = '') {
+          const { objects, truncated } = await native.fileList(name, String(prefix))
+          for (const object of objects) object.modified = new Date(object.modified)
+          return { objects, truncated }
+        },
       })
     } else if (kind === 'argon2id') {
       env[name] = Object.freeze({

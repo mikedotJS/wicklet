@@ -5,6 +5,7 @@ use futures_util::{StreamExt, TryStreamExt};
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Empty, Full, StreamBody};
 use hyper::body::{Body, Bytes, Frame};
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type BoxBody = UnsyncBoxBody<Bytes, BoxError>;
@@ -64,7 +65,16 @@ pub fn idle_timeout(body: BoxBody, limit: Duration) -> BoxBody {
             Err(_) => Some((Err(BoxError::from("body read timed out")), None)),
         }
     });
-    boxed(StreamBody::new(Box::pin(frames)))
+    // `unfold` panics when polled after its end; `fuse` does not.
+    boxed(StreamBody::new(Box::pin(frames.fuse())))
+}
+
+/// A body fed through a channel.
+pub fn channel(rx: mpsc::Receiver<Result<Frame<Bytes>, BoxError>>) -> BoxBody {
+    let frames = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|frame| (frame, rx))
+    });
+    boxed(StreamBody::new(Box::pin(frames.fuse())))
 }
 
 /// Header values travel as byte strings (one char per byte), as in Fetch.
@@ -233,4 +243,21 @@ pub async fn parse_multipart(content_type: &str, body: Vec<u8>) -> Result<Vec<Pa
         parts.push((name, file, mime, field.bytes().await?.to_vec()));
     }
     Ok(parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Consumers may poll again after the end; that must not panic.
+    #[tokio::test]
+    async fn bodies_can_be_polled_past_their_end() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, BoxError>>(1);
+        drop(tx);
+        for mut body in [channel(rx), idle_timeout(full("x"), Duration::from_secs(1))] {
+            while next_chunk(&mut body).await.unwrap().is_some() {}
+            assert!(next_chunk(&mut body).await.unwrap().is_none());
+            assert!(next_chunk(&mut body).await.unwrap().is_none());
+        }
+    }
 }

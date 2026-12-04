@@ -184,10 +184,7 @@ fn responder_object<'js>(
         "start",
         Func::from(move |status: u16, headers: Vec<Vec<String>>| {
             let (tx, rx) = mpsc::channel(4);
-            let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-                rx.recv().await.map(|frame| (frame, rx))
-            });
-            let body = net::boxed(http_body_util::StreamBody::new(stream));
+            let body = net::channel(rx);
             let mut r = r.borrow_mut();
             r.chunks = Some(tx);
             r.respond(Responder::head(status, &headers, body));

@@ -3,7 +3,7 @@
  "samples": [
   {
    "second": 0,
-   "rssMiB": 12.609375,
+   "rssMiB": 12.890625,
    "heapMiB": 2.9747467041015625,
    "requests": 1,
    "errors": 0,
@@ -11,179 +11,179 @@
   },
   {
    "second": 30,
-   "rssMiB": 18.25,
-   "heapMiB": 4.126350402832031,
-   "requests": 1143804,
+   "rssMiB": 18.4375,
+   "heapMiB": 3.7882614135742188,
+   "requests": 513504,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 60,
-   "rssMiB": 18.546875,
-   "heapMiB": 4.01763916015625,
-   "requests": 1535559,
+   "rssMiB": 17.3125,
+   "heapMiB": 3.786956787109375,
+   "requests": 1467901,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 90,
-   "rssMiB": 18.59375,
-   "heapMiB": 3.5580368041992188,
-   "requests": 2267006,
+   "rssMiB": 17.3125,
+   "heapMiB": 3.9722518920898438,
+   "requests": 2655437,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 120,
-   "rssMiB": 18.640625,
-   "heapMiB": 3.6781158447265625,
-   "requests": 3261227,
+   "rssMiB": 17.421875,
+   "heapMiB": 3.8013992309570312,
+   "requests": 3767423,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 150,
-   "rssMiB": 19.125,
-   "heapMiB": 3.82080078125,
-   "requests": 3828522,
+   "rssMiB": 17.40625,
+   "heapMiB": 3.6876983642578125,
+   "requests": 4946357,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 180,
-   "rssMiB": 18.796875,
-   "heapMiB": 3.8559341430664062,
-   "requests": 4453230,
+   "rssMiB": 17.265625,
+   "heapMiB": 3.7197647094726562,
+   "requests": 6063881,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 210,
-   "rssMiB": 18.6875,
-   "heapMiB": 3.7469863891601562,
-   "requests": 5403437,
+   "rssMiB": 17.578125,
+   "heapMiB": 3.5859222412109375,
+   "requests": 7297303,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 240,
-   "rssMiB": 18.875,
-   "heapMiB": 4.097320556640625,
-   "requests": 6527031,
+   "rssMiB": 17.53125,
+   "heapMiB": 4.0330810546875,
+   "requests": 8467898,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 270,
-   "rssMiB": 19.28125,
-   "heapMiB": 3.88031005859375,
-   "requests": 7286225,
+   "rssMiB": 17.75,
+   "heapMiB": 3.749053955078125,
+   "requests": 9433650,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 300,
-   "rssMiB": 19.03125,
-   "heapMiB": 4.145057678222656,
-   "requests": 7678155,
+   "rssMiB": 17.8125,
+   "heapMiB": 3.8751754760742188,
+   "requests": 10617901,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 330,
-   "rssMiB": 16.28125,
-   "heapMiB": 3.7704238891601562,
-   "requests": 8163758,
+   "rssMiB": 18.96875,
+   "heapMiB": 3.8155059814453125,
+   "requests": 11070544,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 360,
-   "rssMiB": 16.296875,
-   "heapMiB": 3.71990966796875,
-   "requests": 8694634,
+   "rssMiB": 16.890625,
+   "heapMiB": 3.5544586181640625,
+   "requests": 11506457,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 390,
-   "rssMiB": 14.78125,
-   "heapMiB": 3.6054458618164062,
-   "requests": 8739549,
+   "rssMiB": 16.40625,
+   "heapMiB": 3.96246337890625,
+   "requests": 11997300,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 420,
-   "rssMiB": 13.671875,
-   "heapMiB": 3.7320404052734375,
-   "requests": 9033643,
+   "rssMiB": 16.15625,
+   "heapMiB": 4.254280090332031,
+   "requests": 12361777,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 450,
-   "rssMiB": 16.234375,
-   "heapMiB": 3.8471832275390625,
-   "requests": 9424472,
+   "rssMiB": 16.03125,
+   "heapMiB": 3.497802734375,
+   "requests": 12713031,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 480,
-   "rssMiB": 16.5625,
-   "heapMiB": 3.28765869140625,
-   "requests": 9877409,
+   "rssMiB": 16.640625,
+   "heapMiB": 4.093482971191406,
+   "requests": 13068954,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 510,
-   "rssMiB": 16.234375,
-   "heapMiB": 3.1895904541015625,
-   "requests": 10159632,
+   "rssMiB": 16.4375,
+   "heapMiB": 4.012733459472656,
+   "requests": 13425659,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 540,
-   "rssMiB": 15.640625,
-   "heapMiB": 4.138877868652344,
-   "requests": 10191166,
+   "rssMiB": 16.28125,
+   "heapMiB": 3.6161270141601562,
+   "requests": 13772996,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 570,
-   "rssMiB": 14.796875,
-   "heapMiB": 3.1733169555664062,
-   "requests": 10211709,
+   "rssMiB": 16.296875,
+   "heapMiB": 3.9155349731445312,
+   "requests": 14124942,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 600,
-   "rssMiB": 15.140625,
-   "heapMiB": 3.656097412109375,
-   "requests": 10238327,
+   "rssMiB": 16.234375,
+   "heapMiB": 3.633514404296875,
+   "requests": 14433377,
    "errors": 0,
    "recycles": 0
   },
   {
    "second": 605,
-   "rssMiB": 5.078125,
-   "heapMiB": 3.7837142944335938,
-   "requests": 10241153,
+   "rssMiB": 8.203125,
+   "heapMiB": 3.5830078125,
+   "requests": 14440005,
    "errors": 0,
    "recycles": 0
   }
  ],
  "statusCodes": [
   {
-   "200": 7678160
+   "200": 10618945
   },
   {
-   "200": 2562895
+   "200": 3820961
   }
  ]
 }

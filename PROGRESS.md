@@ -46,8 +46,11 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 - Tests Hono `basic-auth` : non exécutables (le fichier de test importe le module
   Node `crypto`). Le middleware est couvert par `e2e/http.rs`.
 - `hono/compress` : pas de `CompressionStream` (hors spec).
-- Débit : 2 à 6 fois sous Node/Bun/Deno sur des routes triviales, et plus de CPU
-  par requête. Aucun objectif de débit dans la spec ; non optimisé.
+- Débit : avec une instance, 2,5 à 6 fois sous Node/Bun/Deno sur des routes
+  triviales (SQLite est le cas le plus défavorable), et plus de CPU par requête.
+  Aucun objectif de débit dans la spec ; non optimisé.
+- Les mesures viennent d'un poste en cours d'utilisation (charge élevée, notée
+  dans BENCHMARKS.md) : à refaire sur une machine dédiée.
 - Benchmarks sur Linux : à faire.
 - Test de charge long sur des handlers lourds : à faire.
 
@@ -61,10 +64,24 @@ modifiable, `structuredClone` par JSON), dépassement mémoire non détecté s'i
 `ATTACH` permis, ni `compile`, `run`, `--watch`, `SIGHUP`, métriques ou
 `crypto.subtle`.
 
-## Dernière vérification
+## Relecture de sécurité
 
-`cargo test` et `cargo test --release` : verts (macOS arm64), voir la fin de
-session dans `git log`.
+Cinq défauts trouvés, reproduits puis corrigés avec un test chacun : envoi lent
+bloquant une instance, client ne lisant jamais, transaction laissée ouverte après
+un délai dépassé, requête SQL non attendue verrouillant la base, en-tête `Host`
+inutilisable provoquant un redémarrage. Aucun problème ouvert connu au-delà des
+limites listées dans README (« Security limits »).
+
+## Dernière vérification (2026-12-04)
+
+Depuis un clone neuf, macOS arm64 : `cargo fmt --check`, `cargo clippy
+--all-targets -- -D warnings`, `cargo test --locked`, `cargo test --release`
+(6 tests unitaires + 36 de bout en bout), 358 tests Hono, typage de l'exemple,
+`src/js/runtime.js` à jour : tout vert. Mêmes 42 tests verts sur Linux aarch64
+musl ; x86_64 vérifié avant la dernière optimisation (`db.rs`).
+
+Problèmes non résolus : aucun bloquant. Le test « client qui ne lit jamais » dure
+45 s, car le noyau relance le délai d'écriture en agrandissant son tampon.
 
 ## Prochaines actions
 

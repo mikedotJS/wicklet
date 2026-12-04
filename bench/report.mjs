@@ -21,7 +21,8 @@ Reproduce: \`cargo build --release && (cd bench && npm ci && npm run bench && np
 - Date: ${data.date}
 - Machine: ${data.machine}
 - Versions: ${Object.values(data.versions).join(' · ')}
-- Load: oha, ${data.concurrency} connections, ${data.seconds} s per scenario, load generator on the same machine
+- Load: oha, ${data.concurrency} connections, ${data.rounds} rounds of ${data.seconds} s per scenario alternating between runtimes, median round; load generator on the same machine
+- Machine load average during the run: ${data.load.map((l) => f(l, 0)).join(', ')}. This is a desktop in use, not a dedicated box.
 - Node, Bun and Deno run one process with their built-in SQLite; Node needs \`@hono/node-server\`. hono-runtime runs one JS runtime per instance.
 
 ## Targets (from the spec)
@@ -40,10 +41,10 @@ ${table(['Runtime', 'Cold start ms (median of 30)', 'Idle RSS MiB', 'RSS after l
 
 ${Object.keys(data.runtimes[names[0]].scenarios).map((s) => `## Load: ${s}
 
-${table(['Runtime', 'req/s', 'p50 ms', 'p95 ms', 'p99 ms', 'CPU %', 'Peak RSS MiB', 'Non-200'],
+${table(['Runtime', 'req/s', 'req/s range', 'p50 ms', 'p95 ms', 'p99 ms', 'CPU %', 'Peak RSS MiB', 'Non-200'],
   names.map((n) => {
     const r = data.runtimes[n].scenarios[s]
-    return [n, Math.round(r.rps), f(r.p50, 2), f(r.p95, 2), f(r.p99, 2), Math.round(r.cpuPercent), f(r.peakMiB), r.failed]
+    return [n, Math.round(r.rps), `${Math.round(r.rpsMin)}–${Math.round(r.rpsMax)}`, f(r.p50, 2), f(r.p95, 2), f(r.p99, 2), Math.round(r.cpuPercent), f(r.peakMiB), r.failed]
   }))}
 `).join('\n')}
 Non-200 includes requests oha cut off when the run ended.

@@ -90,6 +90,12 @@ musl et x86_64 musl (émulé).
 Après le correctif `crypto.subtle` (JavaScript seul) : tests macOS debug et
 release et 358 tests Hono verts ; Linux non rejoué.
 
+Vérification après l'ajout de `files` : 6 + 48 tests verts sur macOS (debug et
+release), Linux x86_64 et aarch64 musl ; 358 tests Hono verts. Deux tests
+instables sur Linux, présents avant l'ajout, ont été corrigés : la fermeture de
+connexion non annoncée après un envoi trop gros (défaut du serveur, 16 échecs sur
+40) et une lecture des métriques trop hâtive (défaut du test).
+
 Problèmes non résolus : aucun bloquant. Le test « client qui ne lit jamais » dure
 45 s, car le noyau relance le délai d'écriture en agrandissant son tampon.
 

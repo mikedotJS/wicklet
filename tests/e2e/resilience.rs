@@ -167,27 +167,28 @@ async fn full_queue_returns_503_and_metrics_count_it() {
 
     let admin = s.admin.clone().unwrap();
     let c = client();
-    let metrics = c
-        .get(format!("{admin}/__runtime/metrics"))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    for line in [
+    let expected = [
         "runtime_requests_total{service=\"api\"} 3",
         "runtime_rejected_total{service=\"api\"} 3",
         "runtime_errors_total{service=\"api\"} 0",
         "runtime_recycles_total{service=\"api\"} 0",
         "runtime_queue_depth{service=\"api\"} 0",
         "runtime_active_requests{service=\"api\"} 0",
-    ] {
-        assert!(
-            metrics.lines().any(|l| l == line),
-            "missing `{line}`:\n{metrics}"
-        );
-    }
+    ];
+    // A response reaches the client just before its instance is counted idle.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let metrics = loop {
+        let url = format!("{admin}/__runtime/metrics");
+        let metrics = c.get(url).send().await.unwrap().text().await.unwrap();
+        let missing = expected
+            .iter()
+            .find(|line| !metrics.lines().any(|l| l == **line));
+        let Some(missing) = missing else {
+            break metrics;
+        };
+        assert!(Instant::now() < deadline, "missing `{missing}`:\n{metrics}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     let value = |prefix: &str| -> u64 {
         let line = metrics.lines().find(|l| l.starts_with(prefix)).unwrap();
         line.rsplit(' ').next().unwrap().parse().unwrap()

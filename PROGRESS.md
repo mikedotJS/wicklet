@@ -78,7 +78,7 @@ Depuis un clone neuf, macOS arm64 : `cargo fmt --check`, `cargo clippy
 --all-targets -- -D warnings`, `cargo test --locked`, `cargo test --release`
 (6 tests unitaires + 36 de bout en bout), 358 tests Hono, typage de l'exemple,
 `src/js/runtime.js` à jour : tout vert. Mêmes 42 tests verts sur Linux aarch64
-musl ; x86_64 vérifié avant la dernière optimisation (`db.rs`).
+musl et x86_64 musl (émulé).
 
 Problèmes non résolus : aucun bloquant. Le test « client qui ne lit jamais » dure
 45 s, car le noyau relance le délai d'écriture en agrandissant son tampon.

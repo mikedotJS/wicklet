@@ -51,3 +51,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# QuickJS, SQLite and Argon2 are unusably slow unoptimised.
+[profile.dev.package."*"]
+opt-level = 2

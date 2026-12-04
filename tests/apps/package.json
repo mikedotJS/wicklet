@@ -1,0 +1,15 @@
+{
+  "name": "test-apps",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/*.ts --bundle --format=esm --platform=neutral --main-fields=module,main --target=es2023 --outdir=dist --log-level=warning"
+  },
+  "dependencies": {
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.23"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

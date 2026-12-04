@@ -192,6 +192,11 @@ impl Config {
                 }
             }
         }
+        if let Some(admin) = &self.admin {
+            if admin.listen.port() != 0 && sockets.contains(&admin.listen) {
+                bail!("the admin socket must differ from the public sockets");
+            }
+        }
         for s in &self.services {
             for (name, binding) in &s.bindings {
                 if let Binding::Service(target) = binding {

@@ -115,7 +115,7 @@ pub struct Chunk(pub Option<Vec<u8>>);
 impl<'js> IntoJs<'js> for Chunk {
     fn into_js(self, ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
         match self.0 {
-            Some(bytes) => TypedArray::new(ctx.clone(), bytes)?.into_js(ctx),
+            Some(bytes) => TypedArray::new_copy(ctx.clone(), bytes)?.into_js(ctx),
             None => Ok(Value::new_null(ctx.clone())),
         }
     }
@@ -212,7 +212,7 @@ fn sql_js<'js>(ctx: &Ctx<'js>, value: Sql) -> rquickjs::Result<Value<'js>> {
         },
         Sql::Real(n) => n.into_js(ctx),
         Sql::Text(s) => s.into_js(ctx),
-        Sql::Blob(b) => TypedArray::new(ctx.clone(), b)?.into_js(ctx),
+        Sql::Blob(b) => TypedArray::new_copy(ctx.clone(), b)?.into_js(ctx),
     }
 }
 
@@ -258,20 +258,30 @@ impl NetResponse {
     }
 }
 
+/// A body being read from JS. The host empties it once the response is
+/// complete, because an unread request body stalls its connection.
+pub type SharedBody = Rc<Mutex<Option<net::BoxBody>>>;
+
+pub fn shared(body: net::BoxBody) -> SharedBody {
+    Rc::new(Mutex::new(Some(body)))
+}
+
 /// `read()` resolving to the next chunk, `null` at the end.
 pub fn reader<'js>(
     ctx: &Ctx<'js>,
-    body: net::BoxBody,
+    body: SharedBody,
     on_error: impl Fn(&str) + 'static,
 ) -> rquickjs::Result<Value<'js>> {
-    let body = Rc::new(Mutex::new(body));
     let on_error = Rc::new(on_error);
     Func::from(Async(move || {
         let body = body.clone();
         let on_error = on_error.clone();
         async move {
             let mut body = body.lock().await;
-            let chunk = net::next_chunk(&mut body).await;
+            let chunk = match body.as_mut() {
+                Some(body) => net::next_chunk(body).await,
+                None => Err(anyhow!("body is no longer available")),
+            };
             if let Err(e) = &chunk {
                 on_error(&e.to_string());
             }
@@ -293,7 +303,7 @@ impl<'js> IntoJs<'js> for NetResponse {
         out.set(0, parts.status.as_u16())?;
         out.set(1, headers)?;
         out.set(2, self.url)?;
-        out.set(3, reader(ctx, body, |_| {})?)?;
+        out.set(3, reader(ctx, shared(body), |_| {})?)?;
         Ok(out.into_value())
     }
 }
@@ -308,7 +318,7 @@ impl<'js> IntoJs<'js> for Parts {
             part.set(0, name)?;
             part.set(1, file)?;
             part.set(2, mime)?;
-            part.set(3, TypedArray::new(ctx.clone(), bytes)?)?;
+            part.set(3, TypedArray::new_copy(ctx.clone(), bytes)?)?;
             out.set(i, part)?;
         }
         Ok(out.into_value())

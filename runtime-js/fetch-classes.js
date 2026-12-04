@@ -283,8 +283,9 @@ class Body {
   _transfer() {
     if (this.bodyUsed || this.#stream?.locked) throw new TypeError('Body already used')
     const source = this.#source
-    if (source === null || source instanceof Uint8Array || source instanceof Blob) return source
-    const moved = this.#stream ?? source
+    if (source === null) return source
+    const inMemory = source instanceof Uint8Array || source instanceof Blob
+    const moved = inMemory ? source : (this.#stream ?? source)
     this.#used = true
     return moved
   }
@@ -309,7 +310,7 @@ class Body {
       for (const [name, value] of new URLSearchParams(await this.text())) form.append(name, value)
     } else if (kind === 'multipart/form-data') {
       for (const [name, filename, mime, bytes] of await parseMultipart(type, await this._consume())) {
-        if (filename === null) form.append(name, decoder.decode(bytes))
+        if (filename == null) form.append(name, decoder.decode(bytes))
         else form.append(name, new File([bytes], filename, { type: mime ?? '' }))
       }
     } else throw new TypeError(`Not a form body: ${type || 'no content-type'}`)

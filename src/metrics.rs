@@ -31,7 +31,8 @@ fn render(registry: &Registry) -> String {
     let pools = registry.all();
     let label = |name: &str| name.replace('\\', "\\\\").replace('"', "\\\"");
 
-    let counters: [(&str, &str, fn(&Metrics) -> u64); 5] = [
+    type Counter = (&'static str, &'static str, fn(&Metrics) -> u64);
+    let counters: [Counter; 5] = [
         ("runtime_requests_total", "counter", |m| {
             m.requests.load(Relaxed)
         }),

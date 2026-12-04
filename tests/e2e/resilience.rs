@@ -1,0 +1,232 @@
+//! Timeouts, memory limits, recycling, queues and isolation.
+
+use crate::harness::{client, service, socket, Server};
+use std::time::{Duration, Instant};
+
+fn chaos(extra: &str) -> Server {
+    Server::start(&format!(
+        "{}{}",
+        socket("chaos"),
+        service("chaos", "chaos", extra)
+    ))
+}
+
+async fn get(s: &Server, path: &str) -> (u16, String) {
+    let r = client().get(s.path(path)).send().await.unwrap();
+    (r.status().as_u16(), r.text().await.unwrap())
+}
+
+async fn generation(s: &Server) -> String {
+    let (status, body) = get(s, "/generation").await;
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+/// The runtime must answer `expected`, be replaced, and keep serving.
+async fn assert_recycled(s: &mut Server, path: &str, expected: u16) {
+    let before = generation(s).await;
+    let started = Instant::now();
+    let (status, body) = get(s, path).await;
+    assert_eq!(status, expected, "{path}: {body}");
+    assert!(started.elapsed() < Duration::from_secs(10), "{path} hung");
+    assert_ne!(generation(s).await, before, "{path} kept the same runtime");
+    assert!(s.alive(), "{path} killed the process");
+}
+
+#[tokio::test]
+async fn runaway_handlers_time_out() {
+    let mut s = chaos("timeout_ms = 500");
+    for path in ["/spin", "/await-spin", "/microtask-spin", "/never"] {
+        assert_recycled(&mut s, path, 504).await;
+    }
+}
+
+#[tokio::test]
+async fn uncaught_errors_discard_the_runtime() {
+    let mut s = chaos("");
+    assert_recycled(&mut s, "/uncaught", 500).await;
+    assert_recycled(&mut s, "/not-a-response", 500).await;
+    // The response is sent before the stray timer error is noticed.
+    assert_recycled(&mut s, "/timer-throws", 200).await;
+
+    let before = generation(&s).await;
+    let r = client().get(s.path("/broken-stream")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.bytes().await.is_err(), "a truncated body looked complete");
+    assert_ne!(generation(&s).await, before);
+}
+
+#[tokio::test]
+async fn memory_limit_discards_the_runtime() {
+    let mut s = chaos("memory_limit_mb = 16");
+    // Hono's onError answers 500, yet the runtime must not survive.
+    assert_recycled(&mut s, "/oom", 500).await;
+    assert_recycled(&mut s, "/oom-bytes", 500).await;
+    let (status, _) = get(&s, "/stack").await;
+    assert!(status == 500, "stack overflow -> {status}");
+    assert!(s.alive());
+}
+
+#[tokio::test]
+async fn discarding_with_pending_work_is_safe() {
+    let mut s = chaos("");
+    for _ in 0..20 {
+        assert_eq!(get(&s, "/leftovers").await.0, 200);
+        assert_recycled(&mut s, "/uncaught", 500).await;
+    }
+    assert_eq!(get(&s, "/unhandled").await.0, 200);
+    s.expect_log("unhandled rejection");
+}
+
+#[tokio::test]
+async fn wait_until_runs_after_the_response() {
+    let mut s = chaos("");
+    let before = generation(&s).await;
+    let started = Instant::now();
+    assert_eq!(get(&s, "/wait-until").await, (200, "now".into()));
+    assert!(started.elapsed() < Duration::from_millis(150));
+    // The instance stays busy until the background work ends.
+    assert_eq!(generation(&s).await, before);
+    assert!(started.elapsed() >= Duration::from_millis(180));
+    s.expect_log("wait-until finished");
+    s.expect_log("waitUntil rejected");
+}
+
+#[tokio::test]
+async fn failures_stay_in_their_service() {
+    let mut s = Server::start(&format!(
+        "[[socket]]\nlisten = \"127.0.0.1:0\"\nroutes = [{{ path = \"/hits\", service = \"calm\" }}, {{ service = \"chaos\" }}]\n{}{}",
+        service("chaos", "chaos", "timeout_ms = 1000"),
+        service("calm", "other", ""),
+    ));
+    assert_eq!(get(&s, "/hits").await.1, r#"{"hits":1,"shared":null}"#);
+    let url = s.path("/spin");
+    let spinning = tokio::spawn(async move { client().get(url).send().await.unwrap().status() });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    assert_eq!(get(&s, "/hits").await.0, 200);
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert_eq!(spinning.await.unwrap(), 504);
+    assert_recycled(&mut s, "/uncaught", 500).await;
+    // The other service kept its state: it was never restarted.
+    assert_eq!(get(&s, "/hits").await.1, r#"{"hits":3,"shared":null}"#);
+}
+
+fn api_pool(extra: &str) -> Server {
+    Server::start(&format!(
+        "{}[admin]\nlisten = \"127.0.0.1:0\"\n{}{}",
+        socket("api"),
+        service(
+            "api",
+            "api",
+            &format!("bindings.OTHER = {{ service = \"other\" }}\n{extra}")
+        ),
+        service("other", "other", "")
+    ))
+}
+
+async fn burst(s: &Server, count: usize) -> Vec<u16> {
+    let c = client();
+    let requests = (0..count).map(|_| {
+        let request = c.get(s.path("/sleep/300"));
+        async move { request.send().await.unwrap().status().as_u16() }
+    });
+    futures_util::future::join_all(requests).await
+}
+
+#[tokio::test]
+async fn instances_run_requests_in_parallel() {
+    let s = api_pool("instances = 4");
+    let started = Instant::now();
+    assert_eq!(burst(&s, 4).await, [200; 4]);
+    assert!(started.elapsed() < Duration::from_millis(900));
+}
+
+#[tokio::test]
+async fn full_queue_returns_503_and_metrics_count_it() {
+    let s = api_pool("instances = 1\nqueue_capacity = 2");
+    let mut statuses = burst(&s, 6).await;
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 200, 200, 503, 503, 503]);
+
+    let admin = s.admin.clone().unwrap();
+    let c = client();
+    let metrics = c
+        .get(format!("{admin}/__runtime/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for line in [
+        "runtime_requests_total{service=\"api\"} 3",
+        "runtime_rejected_total{service=\"api\"} 3",
+        "runtime_errors_total{service=\"api\"} 0",
+        "runtime_recycles_total{service=\"api\"} 0",
+        "runtime_queue_depth{service=\"api\"} 0",
+        "runtime_active_requests{service=\"api\"} 0",
+    ] {
+        assert!(
+            metrics.lines().any(|l| l == line),
+            "missing `{line}`:\n{metrics}"
+        );
+    }
+    let value = |prefix: &str| -> u64 {
+        let line = metrics.lines().find(|l| l.starts_with(prefix)).unwrap();
+        line.rsplit(' ').next().unwrap().parse().unwrap()
+    };
+    assert!(value("runtime_rss_bytes ") > 1 << 20);
+    assert!(value("runtime_heap_bytes{service=\"api\"") > 100_000);
+    // Metrics are not served on the public socket.
+    let r = c.get(s.path("/__runtime/metrics")).send().await.unwrap();
+    assert_eq!(r.status(), 404);
+    assert_eq!(
+        c.get(format!("{admin}/")).send().await.unwrap().status(),
+        404
+    );
+}
+
+#[tokio::test]
+async fn memory_is_stable_across_many_requests() {
+    let s = Server::start(&format!(
+        "{}[admin]\nlisten = \"127.0.0.1:0\"\n{}",
+        socket("chaos"),
+        service("chaos", "chaos", "memory_limit_mb = 16")
+    ));
+    let c = client();
+    let admin = s.admin.clone().unwrap();
+    let heap = || async {
+        let text = c
+            .get(format!("{admin}/__runtime/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("runtime_heap_bytes{"))
+            .unwrap()
+            .to_owned();
+        let recycled = text.contains("runtime_recycles_total{service=\"chaos\"} 0");
+        assert!(recycled, "{text}");
+        line.rsplit(' ').next().unwrap().parse::<usize>().unwrap()
+    };
+    let hammer = |n: usize| {
+        let c = c.clone();
+        let url = s.path("/leak");
+        async move {
+            for _ in 0..n {
+                let r = c.get(&url).send().await.unwrap();
+                assert_eq!(r.bytes().await.unwrap().len(), 100_000);
+            }
+        }
+    };
+    hammer(300).await;
+    let warm = heap().await;
+    hammer(1500).await;
+    let after = heap().await;
+    assert!(after < warm + (2 << 20), "heap grew from {warm} to {after}");
+}

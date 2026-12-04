@@ -8,7 +8,7 @@ use crate::{
     host::{
         self,
         net::{self, BoxBody, BoxError},
-        Bytes, Grants, Host,
+        Bytes, Grants, Host, SharedBody,
     },
 };
 use anyhow::{anyhow, bail, Context as _, Result};
@@ -121,6 +121,7 @@ fn binding_descriptors<'js>(ctx: &Ctx<'js>, grants: &Grants) -> rquickjs::Result
 
 #[derive(Default)]
 struct Responder {
+    request_body: Option<SharedBody>,
     reply: Option<oneshot::Sender<HttpResponse>>,
     chunks: Option<mpsc::Sender<Result<Frame<Data>, BoxError>>>,
 }
@@ -137,6 +138,15 @@ impl Responder {
             }
         }
         Ok(builder.body(body)?)
+    }
+
+    /// Drops a request body nobody is reading, so the connection can move on.
+    fn release_request_body(&mut self) {
+        if let Some(body) = self.request_body.take() {
+            if let Ok(mut body) = body.try_lock() {
+                *body = None;
+            }
+        }
     }
 
     fn respond(&mut self, response: Result<HttpResponse>) {
@@ -161,8 +171,9 @@ fn responder_object<'js>(
         "send",
         Func::from(move |status: u16, headers: Vec<Vec<String>>, body: Bytes| {
             let body = body.0.map_or_else(net::empty, net::full);
-            r.borrow_mut()
-                .respond(Responder::head(status, &headers, body));
+            let mut r = r.borrow_mut();
+            r.release_request_body();
+            r.respond(Responder::head(status, &headers, body));
         }),
     )?;
 
@@ -201,7 +212,9 @@ fn responder_object<'js>(
     object.set(
         "finish",
         Func::from(move || {
-            r.borrow_mut().chunks = None;
+            let mut r = r.borrow_mut();
+            r.release_request_body();
+            r.chunks = None;
         }),
     )?;
 
@@ -326,7 +339,7 @@ impl Engine {
     ) -> Result<()> {
         let responder = Rc::new(RefCell::new(Responder {
             reply: Some(reply),
-            chunks: None,
+            ..Responder::default()
         }));
         let too_large = Rc::new(Cell::new(false));
         let (parts, body) = request.into_parts();
@@ -340,6 +353,9 @@ impl Engine {
         let has_body = !body.is_end_stream()
             && !matches!(parts.method, hyper::Method::GET | hyper::Method::HEAD);
 
+        let body = has_body.then(|| host::shared(body));
+        responder.borrow_mut().request_body = body.clone();
+
         self.deadline
             .store(now_ms() + self.timeout.as_millis() as u64, Relaxed);
         let run = {
@@ -348,14 +364,13 @@ impl Engine {
             let context = &self.context;
             async_with!(context => |ctx| {
                 let run = async {
-                    let read = if has_body {
-                        host::reader(&ctx, body, move |e| {
+                    let read = match body {
+                        Some(body) => host::reader(&ctx, body, move |e| {
                             if e.contains("length limit exceeded") {
                                 too_large.set(true);
                             }
-                        })?
-                    } else {
-                        Value::new_null(ctx.clone())
+                        })?,
+                        None => Value::new_null(ctx.clone()),
                     };
                     let out = responder_object(&ctx, &responder)?;
                     let dispatch: Function = ctx.globals().get("__dispatch")?;
@@ -391,6 +406,7 @@ impl Engine {
                 let _ = chunks.try_send(Err("response stream aborted".into()));
             }
         }
+        responder.release_request_body();
         responder.chunks = None;
         result
     }

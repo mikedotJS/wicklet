@@ -251,7 +251,7 @@ struct Listeners {
     shared: Shared,
     connections: Arc<Semaphore>,
     graceful: Arc<GracefulShutdown>,
-    stops: HashMap<SocketAddr, watch::Sender<bool>>,
+    stops: Vec<(SocketAddr, watch::Sender<bool>)>,
 }
 
 impl Listeners {
@@ -281,7 +281,7 @@ impl Listeners {
             self.graceful.clone(),
             admin,
         ));
-        self.stops.insert(address, stop);
+        self.stops.push((address, stop));
     }
 }
 
@@ -291,7 +291,7 @@ async fn reload(app: &App, listeners: &mut Listeners, admin: Option<SocketAddr>)
     // Bind new sockets before changing anything.
     let mut added = Vec::new();
     for socket in &loaded.config.sockets {
-        if !listeners.stops.contains_key(&socket.listen) {
+        if !listeners.stops.iter().any(|(a, _)| *a == socket.listen) {
             added.push((Listeners::bind(socket.listen).await?, socket.listen));
         }
     }
@@ -305,7 +305,7 @@ async fn reload(app: &App, listeners: &mut Listeners, admin: Option<SocketAddr>)
     let wanted: HashSet<SocketAddr> = loaded.config.sockets.iter().map(|s| s.listen).collect();
     listeners
         .stops
-        .retain(|address, _| wanted.contains(address) || Some(*address) == admin);
+        .retain(|(address, _)| wanted.contains(address) || Some(*address) == admin);
     for (listener, address) in added {
         listeners.spawn(listener, address, false);
     }
@@ -389,7 +389,7 @@ pub async fn serve(app: App, watch: bool) -> Result<()> {
         shared,
         connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
         graceful: Arc::new(GracefulShutdown::new()),
-        stops: HashMap::new(),
+        stops: Vec::new(),
     };
     let admin = loaded.config.admin.as_ref().map(|a| a.listen);
     let mut bound = Vec::new();

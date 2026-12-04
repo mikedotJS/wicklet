@@ -11,7 +11,7 @@ use rusqlite::{
     Connection,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     path::Path,
     rc::Rc,
@@ -21,6 +21,19 @@ use std::{
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 pub type Db = Arc<Mutex<Connection>>;
+
+/// A locked connection. Releasing it, however it happens (request end, engine
+/// discarded, abandoned task), rolls back whatever is still open.
+struct Locked(OwnedMutexGuard<Connection>);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        if !self.0.is_autocommit() {
+            eprintln!("rolling back a transaction left open by a request");
+            let _ = self.0.execute_batch("ROLLBACK");
+        }
+    }
+}
 
 /// Upper bound on rows' payload returned by one statement.
 const MAX_RESULT_BYTES: usize = 32 * 1024 * 1024;
@@ -36,6 +49,7 @@ pub fn open(path: &Path) -> Result<Db> {
     conn.pragma_update(None, "foreign_keys", true)?;
     // ATTACH and VACUUM INTO would reach files outside the granted database.
     conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_RESULT_BYTES as i32)?;
     Ok(Arc::new(Mutex::new(conn)))
 }
 
@@ -112,20 +126,30 @@ fn run(conn: &Connection, statement: &Statement) -> Result<Rows> {
     })
 }
 
-type Slot = Rc<Mutex<Option<OwnedMutexGuard<Connection>>>>;
+type Slot = Rc<Mutex<Option<Locked>>>;
+
+/// Counts a query from the moment JS issues it until it settles.
+pub struct Ticket(Rc<Cell<usize>>);
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
 
 /// One engine's view of its databases.
 #[derive(Default)]
 pub struct Session {
     dbs: HashMap<String, Db>,
     held: RefCell<HashMap<String, Slot>>,
+    pending: Rc<Cell<usize>>,
 }
 
 impl Session {
     pub fn new(dbs: HashMap<String, Db>) -> Self {
         Self {
             dbs,
-            held: RefCell::default(),
+            ..Self::default()
         }
     }
 
@@ -152,15 +176,16 @@ impl Session {
         let mut held = slot.lock().await;
         let guard = match held.take() {
             Some(guard) => guard,
-            None => db.lock_owned().await,
+            None => Locked(db.lock_owned().await),
         };
         let task = main.spawn_blocking(move || {
-            let mut guard = guard;
+            let mut locked = guard;
+            let guard = &mut locked.0;
             let deadline = Instant::now() + STATEMENT_TIMEOUT;
             guard.progress_handler(1000, Some(move || Instant::now() > deadline));
             let result = (|| {
                 if !atomic {
-                    return statements.iter().map(|s| run(&guard, s)).collect();
+                    return statements.iter().map(|s| run(guard, s)).collect();
                 }
                 if !guard.is_autocommit() {
                     bail!("batch cannot run inside an open transaction");
@@ -174,39 +199,41 @@ impl Session {
                 Ok(rows)
             })();
             guard.progress_handler(0, None::<fn() -> bool>);
-            (guard, result)
+            // Released here unless a transaction is open: nothing may depend on
+            // this engine being polled again to free the database.
+            let open = !guard.is_autocommit();
+            (open.then_some(locked), result)
         });
-        let (guard, result) = task.await?;
-        if !guard.is_autocommit() {
-            *held = Some(guard);
-        }
+        let (open, result) = task.await?;
+        *held = open;
         result
     }
 
-    /// Rolls back whatever the request left open.
-    pub async fn finish_request(&self) {
-        let slots: Vec<Slot> = self.held.borrow().values().cloned().collect();
-        for slot in slots {
-            // A query still in flight keeps the slot; the engine is then
-            // discarded by the caller, which releases the guard.
-            let Ok(mut held) = slot.try_lock() else {
-                continue;
-            };
-            if let Some(guard) = held.take() {
-                eprintln!("rolling back a transaction left open by a request");
-                let _ = guard.execute_batch("ROLLBACK");
+    pub fn ticket(&self) -> Ticket {
+        self.pending.set(self.pending.get() + 1);
+        Ticket(self.pending.clone())
+    }
+
+    /// Resolves once every query is done, awaited by the app or not, including
+    /// those chained on them. Must be polled while the JS context is driven.
+    pub async fn idle(&self) {
+        loop {
+            // Lets continuations of the last query run and issue the next.
+            tokio::task::yield_now().await;
+            if self.pending.get() == 0 {
+                break;
             }
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
-}
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        for slot in self.held.get_mut().values() {
+    /// Rolls back whatever the request left open.
+    pub fn finish_request(&self) {
+        for slot in self.held.borrow().values() {
+            // A query still in flight keeps the slot; the engine is then
+            // discarded by the caller, which drops the connection.
             if let Ok(mut held) = slot.try_lock() {
-                if let Some(guard) = held.take() {
-                    let _ = guard.execute_batch("ROLLBACK");
-                }
+                *held = None;
             }
         }
     }

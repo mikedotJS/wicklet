@@ -371,6 +371,7 @@ impl Engine {
         self.deadline
             .store(now_ms() + self.timeout.as_millis() as u64, Relaxed);
         let run = {
+            let host = self.host.clone();
             let responder = responder.clone();
             let too_large = too_large.clone();
             let context = &self.context;
@@ -387,7 +388,10 @@ impl Engine {
                     let out = responder_object(&ctx, &responder)?;
                     let dispatch: Function = ctx.globals().get("__dispatch")?;
                     let promise: Promise = dispatch.call((method, url, headers, read, out))?;
-                    promise.into_future::<()>().await
+                    promise.into_future::<()>().await?;
+                    // Queries the app did not await still complete.
+                    host.session.idle().await;
+                    Ok::<_, rquickjs::Error>(())
                 };
                 run.await.catch(&ctx).map_err(|e| anyhow!("{e}"))
             })
@@ -395,7 +399,7 @@ impl Engine {
         let outcome = tokio::time::timeout(self.timeout, run).await;
         let expired = outcome.is_err() || now_ms() > self.deadline.load(Relaxed);
         self.deadline.store(u64::MAX, Relaxed);
-        self.host.session.finish_request().await;
+        self.host.session.finish_request();
 
         let result = match outcome {
             Ok(result) => result,

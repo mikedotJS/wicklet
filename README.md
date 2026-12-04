@@ -1,53 +1,176 @@
-# Lightweight Hono Runtime
+# hono-runtime
 
-Prototype Rust / QuickJS-ng implementing a substantial subset of the supplied specification. **Native build and integration are not verified. Do not deploy in production yet.**
+A single small binary that serves unmodified [Hono](https://hono.dev) apps with a
+few MB of RAM, on Rust, QuickJS-ng, Tokio and Hyper. Specification: [SPEC.md](SPEC.md).
+Measured figures: [BENCHMARKS.md](BENCHMARKS.md). State of each feature:
+[PROGRESS.md](PROGRESS.md).
 
-## Run locally
+It is **not** a sandbox for untrusted code: services are isolated from each
+other's bindings, not from a hostile bundle.
 
-Requires stable Rust with Cargo, C compiler, Node.js 22, npm and curl.
+## Build
+
+Needs stable Rust (1.92+) and a C compiler. Node is only needed to bundle apps
+and run the tests, never to run the binary.
 
 ```sh
-(cd example && npm install && npm run build)
-cargo run --release -- check example/config.toml
-cargo run --release -- serve example/config.toml
+cargo build --release          # target/release/hono-runtime
+```
+
+Static Linux binaries (x86_64, aarch64) come from building inside Alpine:
+
+```sh
+docker run --rm -v "$PWD:/src" -w /src rust:1-alpine sh -c \
+  'apk add --no-cache musl-dev gcc g++ make && cargo build --locked --release'
+```
+
+## Run the sample
+
+Three services in one process: a public front, accounts and notes on SQLite, and
+a greeter. See [example/](example/).
+
+```sh
+cd example && npm ci && npm run build
+export JWT_SECRET=$(openssl rand -hex 32) GREETING=Hello
+../target/release/hono-runtime run dist/migrate.js --config config.toml --service auth
+../target/release/hono-runtime serve config.toml
 ```
 
 ```sh
-curl http://127.0.0.1:8080/hello/world?q=ok
-curl -H 'content-type: application/json' -d '{"name":"test"}' http://127.0.0.1:8080/items
-curl http://127.0.0.1:8080/items
-curl http://127.0.0.1:8080/internal
+curl http://127.0.0.1:8080/hello/Ada
+curl -d '{"email":"ada@example.test","password":"analytical engine"}' http://127.0.0.1:8080/auth/signup
+curl -d '{"email":"ada@example.test","password":"analytical engine"}' http://127.0.0.1:8080/auth/login
+curl -H "authorization: Bearer $TOKEN" -d '{"title":"first"}' http://127.0.0.1:8080/notes
+curl http://127.0.0.1:9090/__runtime/metrics
 ```
 
-The example uses plain Hono default exports, Drizzle SQLite proxy and two services. Its password demo is for local testing only.
+## Write an app
 
-## Design
-
-One native thread and QuickJS runtime per instance. A bounded admission semaphore covers queued and active requests, including waitUntil work. Threads share a receiver per service; a worker releases the receiver lock before executing JS. The Rust host schedules asynchronous operations onto Tokio and SQLite/password hashing onto blocking workers. Completion messages wake the JS worker, which drains the QuickJS job queue. SQLite connections are shared by instances of the same service, not by services. Outbound requests use a default-deny exact-host allowlist, no redirects and a 15-second timeout. Request/response bodies currently cross the bridge as JSON byte arrays. A 30-second execution deadline and QuickJS heap limit are applied. Runtime errors cause lazy replacement on the next request. Configuration paths resolve relative to the TOML file.
-
-## Validation
+```ts
+import { Hono } from 'hono'
+const app = new Hono<{ Bindings: { DB: Database } }>()
+app.get('/', (c) => c.json({ ok: true }))
+export default app
+```
 
 ```sh
-node --test tests/web.test.cjs
-bash tests/integration.sh
+esbuild src/index.ts --bundle --format=esm --platform=neutral \
+  --main-fields=module,main --target=es2023 --outfile=dist/api.js
 ```
 
-Five JS shim tests passed under Node 22 using mock host functions. Rust, Cargo and dependency downloads were unavailable in the authoring environment; the native code, actual Hono bundles, Drizzle integration, and load tests remain unverified. GitHub Actions is included to run integration on a real Rust installation. No lockfiles were generated.
+## Commands
 
-## Spec coverage / gaps
+| Command | Does |
+| --- | --- |
+| `serve config.toml [--watch]` | Starts every socket and service; `--watch` recreates a service when its bundle changes |
+| `check config.toml` | Loads every bundle, validates bindings, exits (creates missing database files) |
+| `compile config.toml -o server` | One executable with the configuration and bundle bytecode embedded |
+| `run file.js [--config c.toml --service s]` | Runs a module once; a default-exported function receives `env` |
 
-- M1: HTTP/1.1, ESM default export, basic Request/Response/Headers/URL, JSON, timers and console implemented; actual Hono integration pending validation.
-- M2: bounded queue, instance pool, outbound fetch, random values/UUID, basic readable streams, base64 and waitUntil implemented. Bodies are buffered, **not streamed across HTTP**; URL mutation, streams, structuredClone (JSON only), timer behavior and other Web APIs are incomplete. Timers/background tasks outside active requests are not supported reliably. No official Hono middleware suite or 10-minute load test run.
-- M3: SQLite query and transactional batch, Argon2id and sample Drizzle CRUD implemented. Missing WebCrypto subtle, AbortController, JWT, migrations and full signup/login demo. Drizzle get-row shape and BLOB handling require integration coverage.
-- M4: multi-service TOML, service bindings, heap limits, runtime recycling and `serve`/`check` implemented. Missing watch, compile/bytecode embedding, run, SIGHUP, metrics/admin socket, multipart APIs and platform packaging.
-- Performance targets are unmeasured; thread stacks, buffered byte arrays, TLS and SQLite may prevent meeting them. No claim of production readiness or sandbox security.
+Signals: `SIGTERM`/`SIGINT` drain in-flight requests and `waitUntil` work (30 s
+at most); `SIGHUP` reloads the configuration and bundles, keeping the running
+version if the new one fails.
 
-Additional implementation choices: 64 queued requests per service by default, 8 MiB HTTP body limit, 30-second execution timeout. Service binding cycles can exhaust pools and time out; avoid cycles. Outbound host filtering is not a DNS/IP SSRF sandbox. Configure trusted destinations only. Argon2 verification accepts PHC costs and needs resource limits before use with untrusted hashes. Configuration and service code must be trusted.
+A compiled `server` takes no arguments, targets the platform it was built on,
+reads `env` bindings from its environment, and resolves database paths against
+its own directory.
 
-## References
+## Configuration
 
-- Original specification included in `SPEC.md`.
-- https://docs.rs/rquickjs/0.11.0/rquickjs/
-- https://docs.rs/hyper/1/hyper/
-- https://docs.rs/rusqlite/0.32/rusqlite/
-- https://docs.rs/argon2/0.5/argon2/
+Paths are relative to the TOML file. Unknown keys are rejected.
+
+```toml
+[admin]                            # optional; keep it private
+listen = "127.0.0.1:9090"
+
+[[socket]]
+listen = "127.0.0.1:8080"
+routes = [                         # host routes win, then the longest path
+  { host = "api.example.test", service = "api" },
+  { path = "/auth/*", service = "auth" },
+]
+
+[[service]]
+name = "api"
+entry = "dist/api.js"
+instances = 1                      # QuickJS runtimes, one request at a time each
+memory_limit_mb = 16               # heap limit per runtime
+queue_capacity = 64                # waiting requests beyond the instances, then 503
+timeout_ms = 30000                 # whole request: handler, streaming, waitUntil
+max_body_mb = 8                    # request body limit (413)
+fetch_allow = []                   # outbound host names; empty denies all
+fetch_timeout_ms = 15000
+fetch_max_response_mb = 8
+bindings.DB = { sqlite = "data/api.sqlite" }
+bindings.PASSWORDS = { argon2id = {} }   # memory_kib, iterations, parallelism
+bindings.AUTH = { service = "auth" }
+bindings.API_KEY = { env = "API_KEY" }
+```
+
+## Bindings
+
+| Binding | API |
+| --- | --- |
+| `sqlite` | `env.DB.query(sql, params?, method?)` → `{ rows }`; `env.DB.batch([{ sql, params?, method? }])` in one transaction. `method`: `all` (default), `values`, `run`, `get` (`rows` is then the row itself or `undefined`, as Drizzle's `sqlite-proxy` expects) |
+| `argon2id` | `env.PASSWORDS.hash(password)` → PHC string; `verify(password, phc)` → boolean |
+| `service` | `env.AUTH.fetch(request)`, in process; cycles are refused at startup |
+| `env` | the variable's value, as a string |
+
+Drizzle works through `drizzle-orm/sqlite-proxy`, including `batch` and
+`transaction`. Its file-based migrator needs Node: embed the SQL instead, as
+[example/src/migrate.ts](example/src/migrate.ts) does.
+
+## What the runtime provides
+
+`Request`, `Response`, `Headers`, `FormData`, `Blob`, `File`, `fetch`, `URL`,
+`URLSearchParams`, `TextEncoder`/`Decoder` and their streams, WHATWG streams
+(`ReadableStream`, `WritableStream`, `TransformStream`), `AbortController`,
+`Event`, `EventTarget`, `DOMException`, `crypto` (`randomUUID`,
+`getRandomValues`, `subtle`), `atob`, `btoa`, `structuredClone`, `console`,
+timers, `queueMicrotask`.
+
+Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
+`CompressionStream` (so not `hono/compress`: compress at the reverse proxy).
+
+## Behaviour to know
+
+- One request at a time per runtime. Throughput scales with `instances`.
+- A runtime is discarded and rebuilt after an uncaught error, a timeout or
+  hitting its memory limit, even if the app caught the error. Module state is
+  lost then.
+- Timers started by a request are cancelled once its response and `waitUntil`
+  work are done.
+- A long stream (SSE) holds its instance and is cut at `timeout_ms`. A client
+  reading a streamed response slowly holds it too; one that stops reading is
+  disconnected after 10 s.
+- Uploads must keep up: 10 s for the first 64 KiB, then at least 16 KiB/s on
+  average.
+- Database queries you do not `await` still run before the instance takes its
+  next request.
+- Put Caddy or nginx in front for TLS, compression and request buffering. Plain
+  HTTP/1.1 only; `request.url` always says `http:`.
+
+## Security limits
+
+- Bundles and configuration must be trusted.
+- `fetch_allow` matches host names, on any port, and applies to every redirect.
+  It does not pin DNS answers: an allowed name that resolves to a private
+  address is reached.
+- SQLite bindings cannot `ATTACH`, `VACUUM INTO` or load extensions; statements
+  are interrupted after 10 s and results capped at 32 MiB.
+- `crypto.subtle` runs on the JS thread and cannot be interrupted mid-call: do
+  not let clients choose PBKDF2 iteration counts.
+- A bug that panics the host process takes every service down
+  (`panic = "abort"`): run it under a supervisor.
+
+## Tests
+
+```sh
+cargo test                       # unit + end-to-end against the real binary
+cargo test --release
+cargo build --release && (cd tests/hono-suite && npm ci && npm test)
+cargo build --release && (cd bench && npm ci && npm run bench && npm run soak)
+```
+
+After editing `runtime-js/`: `(cd runtime-js && npm ci && npm run build)` and
+commit `src/js/runtime.js`.

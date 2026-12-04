@@ -248,3 +248,56 @@ async fn outbound_fetch_is_restricted() {
     assert_eq!(r.headers()["x-upstream"], "yes");
     assert_eq!(r.text().await.unwrap(), "GET  ");
 }
+
+#[tokio::test]
+async fn timeout_inside_a_transaction_loses_nothing_else() {
+    let s = data("instances = 2\ntimeout_ms = 400");
+    let c = client();
+    c.post(s.path("/reset")).send().await.unwrap();
+    let r = c.get(s.path("/slow-transaction")).send().await.unwrap();
+    assert_eq!(r.status(), 504);
+    // Let the abandoned statement finish.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    for name in ["a", "b", "c"] {
+        let r = c
+            .post(s.path("/items"))
+            .json(&json!({"name": name}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 201);
+    }
+    let r = json_of(c.get(s.path("/items")).send().await.unwrap()).await;
+    let names: Vec<_> = r
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["a", "b", "c"]);
+}
+
+#[tokio::test]
+async fn unawaited_queries_finish_and_release_the_database() {
+    let s = data("instances = 2\ntimeout_ms = 8000");
+    let c = client();
+    c.post(s.path("/reset")).send().await.unwrap();
+    assert_eq!(c.get(s.path("/forget")).send().await.unwrap().status(), 200);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Whichever instance takes these, none may find the database locked.
+    for _ in 0..4 {
+        let started = std::time::Instant::now();
+        let r = json_of(c.get(s.path("/items")).send().await.unwrap()).await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let names: Vec<_> = r
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap())
+            .collect();
+        assert!(
+            names.contains(&"unawaited") && names.contains(&"forgotten-write"),
+            "{names:?}"
+        );
+    }
+}

@@ -442,7 +442,9 @@ pub fn object<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> rquickjs::Result<Object<'
         Func::from(Async(
             move |binding: String, sql: String, params: Params, method: String| {
                 let h = h.clone();
+                let ticket = h.session.ticket();
                 async move {
+                    let _ticket = ticket;
                     let run = async {
                         let batch = statements(vec![(sql, params.0, method)])?;
                         let mut rows = h
@@ -462,7 +464,9 @@ pub fn object<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> rquickjs::Result<Object<'
         "batch",
         Func::from(Async(move |binding: String, batch: Batch| {
             let h = h.clone();
+            let ticket = h.session.ticket();
             async move {
+                let _ticket = ticket;
                 let run = async {
                     let batch = statements(batch.0)?;
                     h.session

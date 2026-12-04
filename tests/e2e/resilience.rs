@@ -274,3 +274,78 @@ async fn stalled_uploads_do_not_pin_an_instance() {
     assert_eq!(get(&s, "/generation").await.0, 200);
     assert!(started.elapsed() < Duration::from_secs(2));
 }
+
+/// Chunked uploads declare no length; they must not hold the instance either.
+#[tokio::test]
+async fn trickled_chunked_uploads_do_not_pin_an_instance() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let s = chaos("timeout_ms = 60000");
+    let address = s.url.strip_prefix("http://").unwrap();
+    let mut slow = tokio::net::TcpStream::connect(address).await.unwrap();
+    slow.write_all(
+        b"POST /generation HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n",
+    )
+    .await
+    .unwrap();
+    let (mut read, mut write) = slow.into_split();
+    let trickle = tokio::spawn(async move {
+        // Never idle long enough to trip a per-chunk timeout.
+        while write.write_all(b"1\r\nx\r\n").await.is_ok() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    assert_eq!(get(&s, "/generation").await.0, 200);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // The upload as a whole has a deadline.
+    let mut reply = [0u8; 64];
+    let n = tokio::time::timeout(Duration::from_secs(20), read.read(&mut reply))
+        .await
+        .expect("the slow upload was never refused")
+        .unwrap();
+    assert!(String::from_utf8_lossy(&reply[..n]).contains("408"));
+    trickle.abort();
+}
+
+#[tokio::test]
+async fn a_client_that_never_reads_is_disconnected() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let s = chaos("memory_limit_mb = 64");
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let address = s.url.strip_prefix("http://").unwrap().parse().unwrap();
+    let mut deaf = socket.connect(address).await.unwrap();
+    deaf.write_all(b"GET /huge HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(13)).await;
+    let mut total = 0;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(3), deaf.read(&mut chunk)).await {
+            Ok(Ok(0) | Err(_)) => break,
+            Ok(Ok(n)) => total += n,
+            Err(_) => panic!("the connection was still open after {total} bytes"),
+        }
+    }
+    assert!(total < 8 << 20, "the whole response was still being held");
+}
+
+#[tokio::test]
+async fn an_unusable_host_header_is_refused_without_a_restart() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let s = chaos("");
+    let before = generation(&s).await;
+    let mut stream = tokio::net::TcpStream::connect(s.url.strip_prefix("http://").unwrap())
+        .await
+        .unwrap();
+    stream
+        .write_all(b"GET /generation HTTP/1.1\r\nHost: x:99999\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+    assert_eq!(generation(&s).await, before);
+}

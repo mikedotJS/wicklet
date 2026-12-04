@@ -1,13 +1,56 @@
 name: CI
 on: [push, pull_request]
+
 jobs:
-  integration:
-    runs-on: ubuntu-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - run: node --test tests/web.test.cjs
-      - run: bash tests/integration.sh
+          node-version: 24
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - name: Hono's own middleware tests inside the runtime
+        run: cd tests/hono-suite && npm ci && npm test
+      - name: Sample app typechecks
+        run: cd example && npm ci && npm run build && npm run typecheck
+      - name: Committed runtime layer matches its sources
+        run: cd runtime-js && npm ci && npm run build && git diff --exit-code ../src/js/runtime.js
+
+  # Static binaries, as the specification requires. Alpine's host target is musl.
+  release:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64-musl
+          - os: ubuntu-24.04-arm
+            name: linux-aarch64-musl
+          - os: macos-latest
+            name: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src rust:1-alpine sh -c \
+            'apk add --no-cache musl-dev gcc g++ make && cargo build --locked --release'
+      - if: runner.os == 'macOS'
+        run: cargo build --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hono-runtime-${{ matrix.name }}
+          path: target/release/hono-runtime

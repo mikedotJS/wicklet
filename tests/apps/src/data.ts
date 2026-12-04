@@ -126,5 +126,19 @@ app.get('/runaway', async (c) => {
     return c.text((e as Error).message, 400)
   }
 })
+// Opens a transaction, then outlives the deadline inside a statement.
+app.get('/slow-transaction', async (c) => {
+  await c.env.DB.query('BEGIN', [], 'run')
+  await c.env.DB.query("INSERT INTO items(name) VALUES ('doomed')", [], 'run')
+  await c.env.DB.query('WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i < 6000000) SELECT count(*) FROM r')
+  return c.text('too late')
+})
+// Fire and forget, as analytics writes often are.
+app.get('/forget', (c) => {
+  c.env.DB.query('WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i < 1500000) SELECT count(*) FROM r')
+    .then(() => c.env.DB.query("INSERT INTO items(name) VALUES ('forgotten-write')", [], 'run'))
+  c.env.DB.query("INSERT INTO items(name) VALUES ('unawaited')", [], 'run')
+  return c.text('ok')
+})
 app.onError((e, c) => c.json({ error: e.message }, 500))
 export default app

@@ -55,18 +55,46 @@ pub async fn drain(mut body: BoxBody) {
     let _ = tokio::time::timeout(Duration::from_secs(10), read).await;
 }
 
-/// Fails a body whose sender goes quiet for `limit`.
-pub fn idle_timeout(body: BoxBody, limit: Duration) -> BoxBody {
-    let frames = futures_util::stream::unfold(Some(body), move |body| async move {
-        let mut body = body?;
-        match tokio::time::timeout(limit, body.frame()).await {
-            Ok(Some(frame)) => Some((frame, Some(body))),
+/// Fails a body whose sender is too slow: it may keep the reader waiting
+/// `grace`, plus one second per 16 KiB received. Time the reader spends not
+/// reading does not count, and trickling does not reset anything.
+pub fn paced(body: BoxBody, grace: Duration) -> BoxBody {
+    let state = Some((body, grace));
+    let frames = futures_util::stream::unfold(state, |state| async move {
+        let (mut body, budget) = state?;
+        let waiting = tokio::time::Instant::now();
+        match tokio::time::timeout(budget, body.frame()).await {
+            Ok(Some(frame)) => {
+                let size = frame
+                    .as_ref()
+                    .ok()
+                    .and_then(|f| f.data_ref())
+                    .map_or(0, Bytes::len);
+                let earned = Duration::from_secs_f64(size as f64 / (16.0 * 1024.0));
+                let left = budget.saturating_sub(waiting.elapsed()) + earned;
+                Some((frame, Some((body, left))))
+            }
             Ok(None) => None,
             Err(_) => Some((Err(BoxError::from("body read timed out")), None)),
         }
     });
     // `unfold` panics when polled after its end; `fuse` does not.
     boxed(StreamBody::new(Box::pin(frames.fuse())))
+}
+
+/// Reads up to `limit` bytes ahead. A body that ends within them comes back
+/// whole; a longer one comes back as what was read followed by the rest.
+pub async fn read_ahead(mut body: BoxBody, limit: usize) -> Result<BoxBody> {
+    let mut head = Vec::new();
+    while head.len() <= limit {
+        let Some(chunk) = next_chunk(&mut body).await? else {
+            return Ok(full(head));
+        };
+        head.extend_from_slice(&chunk);
+    }
+    let head = futures_util::stream::once(async { Ok(Frame::data(Bytes::from(head))) });
+    let rest = http_body_util::BodyStream::new(body);
+    Ok(boxed(StreamBody::new(head.chain(rest))))
 }
 
 /// A body fed through a channel.
@@ -254,7 +282,7 @@ mod tests {
     async fn bodies_can_be_polled_past_their_end() {
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, BoxError>>(1);
         drop(tx);
-        for mut body in [channel(rx), idle_timeout(full("x"), Duration::from_secs(1))] {
+        for mut body in [channel(rx), paced(full("x"), Duration::from_secs(1))] {
             while next_chunk(&mut body).await.unwrap().is_some() {}
             assert!(next_chunk(&mut body).await.unwrap().is_none());
             assert!(next_chunk(&mut body).await.unwrap().is_none());

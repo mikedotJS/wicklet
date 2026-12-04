@@ -78,6 +78,7 @@ app.get('/ticks', async (c) => {
   await new Promise((r) => setTimeout(r, 50))
   return c.json({ ticks })
 })
+app.get('/huge', () => new Response(new Uint8Array(8 << 20)))
 app.get('/leak', (c) => c.text('x'.repeat(100_000)))
 
 // No onError for this one: the rejection reaches the host.

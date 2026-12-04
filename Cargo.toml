@@ -39,6 +39,7 @@ llrt_util = "=0.8.1-beta"
 # llrt_crypto 0.8.1-beta does not compile against newer releases of these.
 rsa = "=0.10.0-rc.18"
 pkcs1 = "=0.8.0-rc.4"
+tokio-io-timeout = "1"
 
 [build-dependencies]
 rquickjs = "0.11"

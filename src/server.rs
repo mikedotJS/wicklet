@@ -8,8 +8,13 @@ use crate::{
     pool::{self, Pool, Registry},
 };
 use anyhow::{Context as _, Result};
-use http_body_util::{BodyExt, Limited};
-use hyper::{body::Incoming, header, service::service_fn, Request};
+use http_body_util::Limited;
+use hyper::{
+    body::{Body as _, Incoming},
+    header,
+    service::service_fn,
+    Request,
+};
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     server::graceful::GracefulShutdown,
@@ -27,12 +32,16 @@ use tokio::{
     signal::unix::{signal, SignalKind},
     sync::{mpsc, watch, Semaphore},
 };
+use tokio_io_timeout::TimeoutStream;
 
 const MAX_CONNECTIONS: usize = 4096;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
-/// Bodies up to this size are read before taking an instance.
-const PREBUFFER: u64 = 64 << 10;
-const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bytes of a body read before taking an instance.
+const PREBUFFER: usize = 64 << 10;
+/// Time allowed to send them, and the base allowance for a longer body.
+const BODY_GRACE: Duration = Duration::from_secs(10);
+/// A response write stalled this long closes the connection.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 
 /// Where the configuration and bundles come from.
@@ -197,19 +206,27 @@ async fn handle(request: Request<Incoming>, address: SocketAddr, shared: Shared)
     let Ok(uri) = format!("http://{authority}{path_and_query}").parse() else {
         return plain(400, "Bad Request");
     };
+    // hyper accepts authorities that `new Request(url)` rejects; refusing them
+    // in the engine would cost a runtime per request.
+    if reqwest::Url::parse(&format!("http://{authority}{path_and_query}")).is_err() {
+        return plain(400, "Bad Request");
+    }
     parts.uri = uri;
     let body = net::boxed(Limited::new(body, pool.max_body));
-    // A slow upload must not hold an instance: small bodies are read first,
-    // larger ones are streamed but may not stall.
-    let body = match declared {
-        Some(n) if n <= PREBUFFER => {
-            match tokio::time::timeout(BODY_IDLE_TIMEOUT, body.collect()).await {
-                Ok(Ok(read)) => net::full(read.to_bytes()),
-                Ok(Err(_)) => return plain(400, "Bad Request"),
-                Err(_) => return plain(408, "Request Timeout"),
+    // A slow upload must not hold an instance: the start of every body is read
+    // first (all of it, for most), and the rest may not dawdle.
+    let body = if body.is_end_stream() {
+        body
+    } else {
+        let read = net::read_ahead(body, PREBUFFER);
+        match tokio::time::timeout(BODY_GRACE, read).await {
+            Ok(Ok(body)) => net::paced(body, BODY_GRACE),
+            Ok(Err(e)) if e.to_string().contains("length limit exceeded") => {
+                return plain(413, "Payload Too Large")
             }
+            Ok(Err(_)) => return plain(400, "Bad Request"),
+            Err(_) => return plain(408, "Request Timeout"),
         }
-        _ => net::idle_timeout(body, BODY_IDLE_TIMEOUT),
     };
     pool.call(Request::from_parts(parts, body)).await
 }
@@ -243,6 +260,10 @@ async fn accept_loop(
             }
         };
         let _ = stream.set_nodelay(true);
+        // A client that stops reading would otherwise keep its response in
+        // memory, and a connection slot, for ever.
+        let mut stream = TimeoutStream::new(stream);
+        stream.set_write_timeout(Some(WRITE_TIMEOUT));
         let shared = shared.clone();
         let service = service_fn(move |request| {
             let shared = shared.clone();
@@ -258,7 +279,7 @@ async fn accept_loop(
         let connection = hyper::server::conn::http1::Builder::new()
             .timer(TokioTimer::new())
             .header_read_timeout(HEADER_TIMEOUT)
-            .serve_connection(TokioIo::new(stream), service);
+            .serve_connection(TokioIo::new(Box::pin(stream)), service);
         let connection = graceful.watch(connection);
         tokio::spawn(async move {
             let _ = connection.await;
@@ -297,7 +318,11 @@ impl Listeners {
             address,
             self.shared.clone(),
             stopped,
-            self.connections.clone(),
+            if admin {
+                Arc::new(Semaphore::new(16))
+            } else {
+                self.connections.clone()
+            },
             self.graceful.clone(),
             admin,
         ));

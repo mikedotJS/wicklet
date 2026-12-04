@@ -29,7 +29,7 @@ Reproduce: \`cargo build --release && (cd bench && npm ci && npm run bench && np
 - Versions: ${Object.values(data.versions).join(' · ')}
 - Load: oha, ${data.concurrency} connections, ${data.rounds} rounds of ${data.seconds} s per scenario alternating between runtimes, median round; load generator on the same machine
 - Machine load average during the run: ${data.load.map((l) => f(l, 0)).join(', ')}. This is a desktop in use, not a dedicated box.
-- Node, Bun and Deno run one process with their built-in SQLite; Node needs \`@hono/node-server\`. hono-runtime runs one JS runtime per instance.
+- Node, Bun and Deno run one process with their built-in SQLite; Node needs \`@hono/node-server\`; "node + express" is the same routes on Express instead of Hono. hono-runtime runs one JS runtime per instance.
 
 ## Targets (from the spec)
 

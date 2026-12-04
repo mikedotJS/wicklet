@@ -27,6 +27,7 @@ export const targets = {
   'hono-runtime (1 instance)': () => [binary, ['serve', runtimeConfig(1)]],
   'hono-runtime (4 instances)': () => [binary, ['serve', runtimeConfig(4)]],
   node: () => ['node', [`${root}bench/dist/node.js`]],
+  'node + express': () => ['node', [`${root}bench/express.mjs`]],
   bun: () => ['bun', [`${root}bench/dist/bun.js`]],
   deno: () => ['deno', ['run', '--no-config', '--allow-net', '--allow-env', '--allow-read', '--allow-write', `${root}bench/dist/deno.js`]],
 }

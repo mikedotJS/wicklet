@@ -1,0 +1,15 @@
+{
+  "name": "hono-suite",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "dependencies": {
+    "@vitest/expect": "3.2.7",
+    "chai": "5.3.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

@@ -15,8 +15,15 @@ const normalize = (name) => {
   if (!TOKEN.test(name)) throw new TypeError(`Invalid header name: ${name}`)
   return name
 }
+const isPadding = (c) => c === 32 || c === 9 || c === 10 || c === 13
 const clean = (value) => {
-  value = String(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '')
+  // Not a regex: `[ ]+$` backtracks quadratically on a long run of spaces.
+  value = String(value)
+  let start = 0
+  let end = value.length
+  while (start < end && isPadding(value.charCodeAt(start))) start++
+  while (end > start && isPadding(value.charCodeAt(end - 1))) end--
+  value = value.slice(start, end)
   if (/[\r\n\0]|[^\u0000-ÿ]/.test(value)) throw new TypeError('Invalid header value')
   return value
 }

@@ -96,6 +96,11 @@ instables sur Linux, présents avant l'ajout, ont été corrigés : la fermeture
 connexion non annoncée après un envoi trop gros (défaut du serveur, 16 échecs sur
 40) et une lecture des métriques trop hâtive (défaut du test).
 
+Coût de `files` sur le HTTP : binaire d'avant et binaire actuel alternés sur
+8 tours (json, params, post, sqlite) : rapport médian après/avant entre 0,998 et
+1,003 ; RAM au repos identique (8,3 Mio) ; binaire +0,1 Mo (macOS), +0,1 Mo
+(musl).
+
 Problèmes non résolus : aucun bloquant. Le test « client qui ne lit jamais » dure
 45 s, car le noyau relance le délai d'écriture en agrandissant son tampon.
 

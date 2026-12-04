@@ -112,10 +112,9 @@ pub async fn build_pools(
     registry: &Arc<Registry>,
 ) -> Result<HashMap<String, Arc<Pool>>> {
     let main = tokio::runtime::Handle::current();
-    let mut owners = HashMap::new();
     let mut prepared = Vec::new();
     for service in &loaded.config.services {
-        let grants = pool::grants(service, &loaded.base, registry, &main, &mut owners)?;
+        let grants = pool::grants(service, &loaded.base, registry, &main)?;
         let script = loaded
             .scripts
             .get(&service.name)
@@ -374,7 +373,9 @@ async fn reload_bundles(
         if seen.get(&service.name) == Some(source) || registry.pool(&service.name).is_none() {
             continue;
         }
-        let grants = pool::grants(service, &loaded.base, registry, &main, &mut HashMap::new())?;
+        let grants = pool::grants(service, &loaded.base, registry, &main)?;
+        // The configuration is read again here, so check its layout again.
+        files::check_isolation(&loaded.config, &loaded.base)?;
         match Pool::start(service, grants, Script::Source(source.clone())).await {
             Ok(pool) => {
                 registry.insert(pool);

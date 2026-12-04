@@ -9,7 +9,7 @@ mod server;
 
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Parser)]
 #[command(
@@ -78,7 +78,7 @@ async fn run_once(file: PathBuf, config: Option<PathBuf>, service: Option<String
             (service, PathBuf::from("."))
         }
     };
-    let grants = pool::grants(&service, &base, &registry, &main, &mut HashMap::new())?;
+    let grants = pool::grants(&service, &base, &registry, &main)?;
     // The engine needs its own thread and current-thread runtime.
     let task = tokio::task::spawn_blocking(move || {
         tokio::runtime::Builder::new_current_thread()

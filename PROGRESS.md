@@ -74,6 +74,12 @@ un délai dépassé, requête SQL non attendue verrouillant la base, en-tête `H
 inutilisable provoquant un redémarrage. Aucun problème ouvert connu au-delà des
 limites listées dans README (« Security limits »).
 
+Relecture du binding `files` (2026-12-04) : corrigés avec un test chacun, clé
+très profonde qui arrêtait tout le processus, `list` épuisant les descripteurs,
+rechargement `--watch` sans contrôle d'isolation (ni des bases partagées),
+fichiers temporaires accessibles par une autre casse. Laissé en l'état : un
+processus tué pendant un envoi laisse un fichier `.upload-*`.
+
 ## Dernière vérification (2026-12-04)
 
 Depuis un clone neuf, macOS arm64 : `cargo fmt --check`, `cargo clippy

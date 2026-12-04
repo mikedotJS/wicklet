@@ -218,6 +218,55 @@ async fn a_killed_process_shows_no_partial_file() {
     );
 }
 
+#[tokio::test]
+async fn deep_keys_are_refused() {
+    let (s, _) = start(tempfile::tempdir().unwrap(), "");
+    let r = json_of(client().get(s.path("/deep"))).await;
+    assert_eq!(
+        r,
+        json!({"deep": false, "long": false, "levels": false, "deepest": true})
+    );
+}
+
+/// Listing must not hold one descriptor per directory.
+#[tokio::test]
+async fn listing_many_directories_needs_few_descriptors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, config("")).unwrap();
+    let mut command = Command::new("sh");
+    command.args(["-c", "ulimit -n 128; exec \"$0\" serve \"$1\"", BIN]);
+    command.arg(&path);
+    let s = Server::spawn(command, dir, false);
+    let c = client();
+    assert_eq!(c.get(s.path("/many")).send().await.unwrap().status(), 200);
+    let r = json_of(c.get(s.path("/list?prefix=many/"))).await;
+    assert_eq!(r["objects"].as_array().unwrap().len(), 400, "{r}");
+}
+
+/// `--watch` reloads one service; the layout rules still apply.
+#[tokio::test]
+async fn watch_reload_keeps_services_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    std::fs::copy(crate::harness::bundle("files"), root.join("b.js")).unwrap();
+    let config = |b_files: &str| {
+        format!(
+            "{}{}[[service]]\nname = \"b\"\nentry = \"b.js\"\nbindings.FILES = {{ files = \"{b_files}\" }}\n",
+            socket("b"),
+            service("a", "files", "bindings.DB = { sqlite = \"a-data/a.sqlite\" }"),
+        )
+    };
+    let mut s = Server::start_in(dir, &config("b-data"), &["--watch"]);
+    std::fs::write(root.join("config.toml"), config("a-data")).unwrap();
+    let mut bundle = std::fs::read_to_string(root.join("b.js")).unwrap();
+    bundle.push_str("\n// changed\n");
+    std::fs::write(root.join("b.js"), bundle).unwrap();
+    s.expect_log("would expose");
+    let r = json_of(client().get(s.path("/list"))).await;
+    assert_eq!(r["objects"], json!([]), "the old layout is still served");
+}
+
 #[test]
 fn directories_that_expose_other_things_are_refused() {
     let dir = tempfile::tempdir().unwrap();

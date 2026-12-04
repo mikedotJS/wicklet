@@ -51,7 +51,7 @@ app.get('/kinds', async (c) => {
 // Each call must fail; the answer lists what each one did.
 app.get('/escape', async (c) => {
   const results: Record<string, string> = {}
-  for (const path of ['../outside.txt', 'a/../../outside.txt', '/etc/hosts', 'link/outside.txt', 'filelink', '', 'dir/', '.upload-x', 'a\0b']) {
+  for (const path of ['../outside.txt', 'a/../../outside.txt', '/etc/hosts', 'link/outside.txt', 'filelink', '', 'dir/', '.upload-x', '.UPLOAD-x', 'a/.Upload-x', 'a\0b']) {
     for (const [op, run] of Object.entries({
       get: () => c.env.FILES.get(path),
       put: () => c.env.FILES.put(path, 'owned'),
@@ -66,6 +66,26 @@ app.get('/escape', async (c) => {
     }
   }
   return c.json(results)
+})
+
+// A client-sized key must not take the process down, however deep it is.
+app.get('/deep', async (c) => {
+  const keys = {
+    deep: `${'e/'.repeat(6000)}x`,
+    long: 'x'.repeat(1025),
+    levels: `${'e/'.repeat(32)}x`,
+    deepest: `${'e/'.repeat(31)}x`,
+  }
+  const results: Record<string, boolean> = {}
+  for (const [name, path] of Object.entries(keys)) {
+    results[name] = await c.env.FILES.put(path, 'x').then(() => true, () => false)
+  }
+  return c.json(results)
+})
+// More directories than a process may usually hold open at once.
+app.get('/many', async (c) => {
+  for (let i = 0; i < 400; i++) await c.env.FILES.put(`many/d${i}/x`, '')
+  return c.text('ok')
 })
 
 // A reader opened before an overwrite keeps seeing the old content.

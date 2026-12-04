@@ -13,6 +13,7 @@ use futures_util::StreamExt;
 use http_body_util::StreamBody;
 use hyper::body::Frame;
 use std::{
+    collections::HashMap,
     ffi::OsString,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -30,6 +31,10 @@ const TEMP_PREFIX: &str = ".upload-";
 /// Files a service may have open for reading at once. Descriptors are shared
 /// by the whole process.
 const MAX_OPEN: usize = 64;
+/// Directories are created and walked level by level, each costing stack and
+/// descriptors: a client-sized key must not be unbounded.
+const MAX_KEY_BYTES: usize = 1024;
+const MAX_KEY_DEPTH: usize = 32;
 const MAX_LISTED: usize = 1000;
 const MAX_VISITED: usize = 20_000;
 
@@ -66,10 +71,19 @@ fn check(key: &str) -> Result<()> {
     if key.is_empty() || key.ends_with('/') || key.contains('\0') {
         bail!("invalid file key: {key:?}");
     }
-    if key.split('/').any(|part| part.starts_with(TEMP_PREFIX)) {
+    if key.len() > MAX_KEY_BYTES || key.split('/').count() > MAX_KEY_DEPTH {
+        bail!("file key too long: at most {MAX_KEY_BYTES} bytes and {MAX_KEY_DEPTH} levels");
+    }
+    if key.split('/').any(is_temporary) {
         bail!("file keys cannot use the reserved prefix `{TEMP_PREFIX}`");
     }
     Ok(())
+}
+
+/// Ignoring case, as the filesystem may.
+fn is_temporary(name: &str) -> bool {
+    name.get(..TEMP_PREFIX.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(TEMP_PREFIX))
 }
 
 fn missing(error: &std::io::Error) -> bool {
@@ -160,9 +174,21 @@ impl Store {
         let mut found = Vec::new();
         let mut truncated = false;
         let mut visited = 0;
-        let mut pending = vec![(self.dir.try_clone()?, String::new())];
-        'walk: while let Some((dir, base)) = pending.pop() {
-            for entry in dir.entries()? {
+        // Paths, not open directories: those would all hold a descriptor.
+        let mut pending = vec![String::new()];
+        'walk: while let Some(base) = pending.pop() {
+            let entries = if base.is_empty() {
+                self.dir.entries()
+            } else {
+                self.dir.read_dir(&base)
+            };
+            let entries = match entries {
+                Ok(entries) => entries,
+                // Removed since it was found.
+                Err(e) if missing(&e) => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for entry in entries {
                 visited += 1;
                 if visited > MAX_VISITED {
                     truncated = true;
@@ -173,7 +199,7 @@ impl Store {
                 let Ok(name) = entry.file_name().into_string() else {
                     continue;
                 };
-                if name.starts_with(TEMP_PREFIX) {
+                if is_temporary(&name) {
                     continue;
                 }
                 let key = format!("{base}{name}");
@@ -181,7 +207,7 @@ impl Store {
                 if kind.is_dir() {
                     let below = format!("{key}/");
                     if below.starts_with(prefix) || prefix.starts_with(&below) {
-                        pending.push((entry.open_dir()?, below));
+                        pending.push(below);
                     }
                 } else if kind.is_file() && key.starts_with(prefix) {
                     found.push((key, info(&entry.metadata()?)));
@@ -232,16 +258,21 @@ impl Drop for Writer {
     }
 }
 
-/// Refuses a files directory through which a service could reach something
-/// else: another binding's files, a database, a bundle, or the directory of
-/// the configuration (or of the compiled executable). Directories and
-/// databases must exist already.
+/// Refuses a database bound twice, and a files directory through which a
+/// service could reach something else: another binding's files, a database, a
+/// bundle, or the directory of the configuration (or of the compiled
+/// executable). Databases and directories must exist already.
 pub fn check_isolation(config: &Config, base: &Path) -> Result<()> {
+    let resolve = |path: &Path| {
+        let path = base.join(path);
+        path.canonicalize()
+            .with_context(|| format!("cannot resolve {}", path.display()))
+    };
     let mut stores: Vec<(String, PathBuf)> = Vec::new();
-    let mut protected: Vec<(String, PathBuf)> = vec![(
-        "the configuration directory".into(),
-        base.canonicalize()
-            .with_context(|| format!("cannot resolve {}", base.display()))?,
+    let mut databases: HashMap<PathBuf, &str> = HashMap::new();
+    let mut protected = vec![(
+        "the configuration directory".to_owned(),
+        resolve(Path::new(""))?,
     )];
     for service in &config.services {
         // Bundles are not on disk in a compiled executable.
@@ -251,8 +282,20 @@ pub fn check_isolation(config: &Config, base: &Path) -> Result<()> {
         for (name, binding) in &service.bindings {
             let owner = format!("binding `{name}` of `{}`", service.name);
             match binding {
-                Binding::Files(path) => stores.push((owner, base.join(path).canonicalize()?)),
-                Binding::Sqlite(path) => protected.push((owner, base.join(path).canonicalize()?)),
+                Binding::Files(path) => stores.push((owner, resolve(path)?)),
+                Binding::Sqlite(path) => {
+                    let path = resolve(path)?;
+                    match databases.insert(path.clone(), &service.name) {
+                        Some(other) if other != service.name => bail!(
+                            "services `{other}` and `{}` cannot share a database file",
+                            service.name
+                        ),
+                        Some(_) => {
+                            bail!("service `{}` binds the same database twice", service.name)
+                        }
+                        None => protected.push((owner, path)),
+                    }
+                }
                 _ => {}
             }
         }

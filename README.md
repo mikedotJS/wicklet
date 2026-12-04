@@ -132,7 +132,8 @@ app.get('/avatars/:id', async (c) => {
 })
 ```
 
-No content type is stored. `list` returns at most 1000 files.
+No content type is stored. Keys are at most 1024 bytes and 32 levels deep;
+`list` returns at most 1000 files.
 
 Drizzle works through `drizzle-orm/sqlite-proxy`, including `batch` and
 `transaction`. Its file-based migrator needs Node: embed the SQL instead, as
@@ -188,7 +189,8 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
   one without checking whose file it is.
 - There is **no disk quota**. A service that fills the disk breaks every
   service's database writes.
-- A process killed during an upload leaves a hidden `.upload-*` file behind.
+- A process killed during an upload leaves a hidden `.upload-*` file behind,
+  never removed automatically.
 - A bug that panics the host process takes every service down
   (`panic = "abort"`): run it under a supervisor.
 

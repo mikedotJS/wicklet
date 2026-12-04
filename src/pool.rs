@@ -6,7 +6,7 @@ use crate::{
     engine::{plain, Engine, HttpRequest, HttpResponse, Script},
     host::{db, files, net, password, Grants},
 };
-use anyhow::{bail, Context as _, Result};
+use anyhow::{Context as _, Result};
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
@@ -74,7 +74,6 @@ pub fn grants(
     base: &Path,
     registry: &Arc<Registry>,
     main: &tokio::runtime::Handle,
-    database_owners: &mut HashMap<std::path::PathBuf, String>,
 ) -> Result<Arc<Grants>> {
     let mut dbs = HashMap::new();
     let mut vars = BTreeMap::new();
@@ -82,18 +81,7 @@ pub fn grants(
     for (name, binding) in &service.bindings {
         match binding {
             Binding::Sqlite(path) => {
-                let path = base.join(path);
-                let database = db::open(&path)?;
-                let canonical = path.canonicalize()?;
-                if let Some(owner) = database_owners.insert(canonical, service.name.clone()) {
-                    if owner != service.name {
-                        bail!(
-                            "services `{owner}` and `{}` cannot share a database file",
-                            service.name
-                        );
-                    }
-                    bail!("service `{owner}` binds the same database twice");
-                }
+                let database = db::open(&base.join(path))?;
                 dbs.insert(name.clone(), database);
             }
             Binding::Env(variable) => {

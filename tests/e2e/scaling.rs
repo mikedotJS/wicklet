@@ -181,3 +181,44 @@ async fn reload_and_shutdown_while_grown() {
     s.signal("TERM");
     assert!(s.wait_exit(Duration::from_secs(15)).success());
 }
+
+/// The warm instance must not be retired in favour of one still loading: if
+/// that load then fails, nothing is left to serve.
+#[tokio::test]
+async fn a_failed_load_leaves_the_minimum_serving() {
+    let dir = tempfile::tempdir().unwrap();
+    // Loads fine at startup; any later load is slow and then fails.
+    let since = std::time::SystemTime::now() + Duration::from_secs(5);
+    let since = since
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let source = format!(
+        "if (Date.now() > {since}) {{
+            const end = Date.now() + 2500; while (Date.now() < end) {{}}
+            throw new Error('cannot load')
+        }}
+        export default {{ async fetch() {{
+            await new Promise((resolve) => setTimeout(resolve, 300))
+            return new Response('ok')
+        }} }}"
+    );
+    std::fs::write(dir.path().join("a.js"), source).unwrap();
+    let mut s = Server::start_in(
+        dir,
+        "[[socket]]\nlisten = \"127.0.0.1:0\"\nroutes = [{ service = \"api\" }]\n\
+         [[service]]\nname = \"api\"\nentry = \"a.js\"\nmax_instances = 2\nscale_down_after_ms = 1000\n",
+        &[],
+    );
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(burst(&s, "/", 2).await, [200; 2]);
+    // Long after the quiet period, and after the load has failed.
+    s.expect_log("cannot add an instance");
+    let r = client()
+        .get(s.path("/"))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .expect("no instance left to answer");
+    assert_eq!(r.status(), 200);
+}

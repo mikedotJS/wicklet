@@ -57,22 +57,51 @@ pub struct Pool {
 }
 
 struct Scale {
-    /// One entry per possible instance, with its heap while it exists.
-    heaps: Vec<Option<Arc<HeapStats>>>,
+    /// One place per possible instance, free or taken.
+    places: Vec<Option<Instance>>,
     /// When every instance was last needed.
     last_full: Instant,
     retry_at: Instant,
 }
 
+struct Instance {
+    heap: Arc<HeapStats>,
+    state: State,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Loading,
+    Ready,
+    /// Retired; its place stays taken until its engine is gone.
+    Leaving,
+}
+
 impl Scale {
+    /// Instances serving, or about to.
     fn live(&self) -> usize {
-        self.heaps.iter().flatten().count()
+        let instances = self.places.iter().flatten();
+        instances.filter(|i| i.state != State::Leaving).count()
+    }
+
+    fn ready(&self) -> usize {
+        let instances = self.places.iter().flatten();
+        instances.filter(|i| i.state == State::Ready).count()
+    }
+
+    fn set(&mut self, index: usize, state: State) {
+        if let Some(instance) = &mut self.places[index] {
+            instance.state = state;
+        }
     }
 
     fn add(&mut self) -> Option<(usize, Arc<HeapStats>)> {
-        let index = self.heaps.iter().position(Option::is_none)?;
+        let index = self.places.iter().position(Option::is_none)?;
         let heap = Arc::<HeapStats>::default();
-        self.heaps[index] = Some(heap.clone());
+        self.places[index] = Some(Instance {
+            heap: heap.clone(),
+            state: State::Loading,
+        });
         Some((index, heap))
     }
 }
@@ -165,7 +194,7 @@ impl Pool {
             max_body: service.max_body_mb << 20,
             metrics: Metrics::default(),
             scale: Mutex::new(Scale {
-                heaps: vec![None; max],
+                places: (0..max).map(|_| None).collect(),
                 last_full: Instant::now(),
                 retry_at: Instant::now(),
             }),
@@ -233,7 +262,12 @@ impl Pool {
                     Ok(runtime) => runtime,
                     Err(e) => return worker.failed(ready, e.into()),
                 };
-                runtime.block_on(worker.run(ready));
+                let (owner, index) = (worker.owner.clone(), worker.index);
+                if runtime.block_on(worker.run(ready)) {
+                    if let Some(pool) = owner.upgrade() {
+                        pool.left(index);
+                    }
+                }
             })?;
         Ok(())
     }
@@ -268,8 +302,15 @@ impl Pool {
     /// Gives back the place of an instance that could not load.
     fn release(&self, index: usize) {
         let mut scale = self.scale();
-        scale.heaps[index] = None;
+        scale.places[index] = None;
         scale.retry_at = Instant::now() + RETRY_AFTER_FAILURE;
+    }
+
+    /// Gives back the place of a retired instance, its engine now dropped.
+    fn left(self: &Arc<Self>, index: usize) {
+        self.scale().places[index] = None;
+        // A request may have arrived while the place was still taken.
+        self.grow();
     }
 
     /// Notes, as a request finishes, that every instance was still needed:
@@ -284,17 +325,18 @@ impl Pool {
         }
     }
 
-    /// Whether instance `index` should stop: more than the minimum exist and
-    /// not all of them have been needed for a while. One per quiet period.
+    /// Whether instance `index` should stop: more than the minimum have loaded
+    /// and not all instances have been needed for a while. One per quiet
+    /// period. One still loading does not count: it may yet fail.
     fn retire(&self, index: usize) -> bool {
         let mut scale = self.scale();
         let live = scale.live();
-        let unneeded = live > self.min
+        let unneeded = scale.ready() > self.min
             && self.jobs.is_empty()
             && self.in_flight() < live
             && scale.last_full.elapsed() >= self.quiet;
         if unneeded {
-            scale.heaps[index] = None;
+            scale.set(index, State::Leaving);
             scale.last_full = Instant::now();
         }
         unneeded
@@ -336,9 +378,9 @@ impl Pool {
     /// The heap of every existing instance, by instance number.
     pub fn heaps(&self) -> Vec<(usize, Arc<HeapStats>)> {
         let scale = self.scale();
-        let heaps = scale.heaps.iter().enumerate();
-        heaps
-            .filter_map(|(index, heap)| Some((index, heap.clone()?)))
+        let places = scale.places.iter().enumerate();
+        places
+            .filter_map(|(index, i)| Some((index, i.as_ref()?.heap.clone())))
             .collect()
     }
 
@@ -347,6 +389,13 @@ impl Pool {
         let all = u32::try_from(self.capacity).unwrap_or(u32::MAX);
         let _ = self.slots.acquire_many(all).await;
     }
+}
+
+/// Why an instance gets no further request.
+enum Stop {
+    Retired,
+    /// The pool is gone.
+    Closed,
 }
 
 /// One instance thread.
@@ -381,31 +430,43 @@ impl Worker {
                 .is_some_and(|pool| pool.retire(self.index))
     }
 
-    /// The next request; `None` once the pool is gone or this instance retires.
-    async fn next(&self) -> Option<Job> {
+    /// The next request.
+    async fn next(&self) -> std::result::Result<Job, Stop> {
         let Some(quiet) = self.quiet else {
-            return self.queue.recv().await.ok();
+            return self.queue.recv().await.map_err(|_| Stop::Closed);
         };
         loop {
             // Dropping a pending `recv` takes nothing from the queue.
             match tokio::time::timeout(quiet, self.queue.recv()).await {
-                Ok(job) => return job.ok(),
-                Err(_) if self.retire() => return None,
+                Ok(job) => return job.map_err(|_| Stop::Closed),
+                Err(_) if self.retire() => return Err(Stop::Retired),
                 Err(_) => {}
             }
         }
     }
 
-    async fn run(self, ready: Option<oneshot::Sender<Result<()>>>) {
+    /// Returns whether this instance retired.
+    async fn run(self, ready: Option<oneshot::Sender<Result<()>>>) -> bool {
         let mut engine = match self.blueprint.build(self.heap.clone()).await {
             Ok(engine) => Some(engine),
-            Err(e) => return self.failed(ready, e),
+            Err(e) => {
+                self.failed(ready, e);
+                return false;
+            }
         };
+        if let Some(pool) = self.owner.upgrade() {
+            pool.scale().set(self.index, State::Ready);
+        }
         if let Some(ready) = ready {
             let _ = ready.send(Ok(()));
         }
         let name = &self.name;
-        while let Some(job) = self.next().await {
+        loop {
+            let job = match self.next().await {
+                Ok(job) => job,
+                Err(Stop::Retired) => return true,
+                Err(Stop::Closed) => return false,
+            };
             // The client gave up while the request was queued.
             if job.reply.is_closed() {
                 continue;
@@ -458,7 +519,7 @@ impl Worker {
             // Checked after work too: under light steady traffic no instance
             // stays idle long enough to time out.
             if self.retire() {
-                break;
+                return true;
             }
         }
     }

@@ -62,7 +62,9 @@ implementation departs from it.
   Growth follows admitted requests, retirement the time since all instances
   were last needed: per-instance idle time would never fire, since the shared
   queue gives every instance some work. A failed load frees its place and is
-  retried after 5 s.
+  retried after 5 s. An instance still loading cannot justify retiring a warm
+  one (a review found that this could leave a service with none), and a retired
+  instance keeps its place until its engine is dropped.
 - **Timers are ours.** `llrt_timers` keeps callbacks in process globals, which a
   discarded runtime would leave behind.
 - **Argon2 verification has a cost ceiling** (4× configured, at least 256 MiB /

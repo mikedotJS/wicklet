@@ -187,6 +187,8 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
   with another binding, a database, a bundle or the configuration: startup
   refuses such a layout. Keys come from your app: do not let a client choose
   one without checking whose file it is.
+- An upload more than 64 MiB over `max_body_mb` gets a reset connection
+  instead of a 413.
 - There is **no disk quota**. A service that fills the disk breaks every
   service's database writes.
 - A process killed during an upload leaves a hidden `.upload-*` file behind,

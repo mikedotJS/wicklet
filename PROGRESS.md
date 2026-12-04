@@ -45,6 +45,11 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 
 ## Non couvert
 
+- Les réponses 400, 408 et la coupure d'un envoi trop lent ferment aussi la
+  connexion avec un corps non lu, sans l'annoncer explicitement comme le fait
+  désormais le 413. Non vérifié.
+- Débit des lectures et écritures de fichiers : non mesuré.
+
 - Tests Hono `basic-auth` : non exécutables (le fichier de test importe le module
   Node `crypto`). Le middleware est couvert par `e2e/http.rs`.
 - `hono/compress` : pas de `CompressionStream` (hors spec).
@@ -94,9 +99,10 @@ Vérification après l'ajout de `files` : 6 + 48 tests verts sur macOS (debug et
 release), Linux x86_64 et aarch64 musl ; 358 tests Hono verts. Deux tests
 instables sur Linux, présents avant l'ajout, ont été corrigés : la fermeture de
 connexion non annoncée après un envoi trop gros (défaut du serveur, 16 échecs sur
-40) et une lecture des métriques trop hâtive (défaut du test).
+40) et, probablement, une lecture des métriques trop hâtive (défaut du test, un
+échec observé une fois, non reproduit isolément).
 
-Coût de `files` sur le HTTP : binaire d'avant et binaire actuel alternés sur
+Coût de `files` sur le HTTP (mesure ponctuelle, script non conservé) : binaire d'avant et binaire actuel alternés sur
 8 tours (json, params, post, sqlite) : rapport médian après/avant entre 0,998 et
 1,003 ; RAM au repos identique (8,3 Mio) ; binaire +0,1 Mo (macOS), +0,1 Mo
 (musl).

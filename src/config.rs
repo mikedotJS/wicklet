@@ -297,6 +297,21 @@ entry = "a.js"
         assert!(error("bindings.SELF = { service = \"a\" }\n").contains("cycle"));
     }
 
+    /// The configuration shown in the specification, verbatim.
+    #[test]
+    fn accepts_the_specification_example() {
+        let spec = include_str!("../SPEC.md");
+        let toml = spec
+            .split("```toml\n")
+            .nth(1)
+            .unwrap()
+            .split("```")
+            .next()
+            .unwrap();
+        let c = Config::parse(toml).unwrap();
+        assert_eq!((c.sockets.len(), c.services.len()), (1, 2));
+    }
+
     #[test]
     fn route_matching() {
         let r = Route {

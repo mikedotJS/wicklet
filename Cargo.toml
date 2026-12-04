@@ -2,24 +2,51 @@
 name = "hono-runtime"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.92"
+
 [dependencies]
 anyhow = "1"
-rquickjs = "0.11"
-tokio = { version = "1", features = ["full"] }
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+async-channel = "2"
+argon2 = { version = "0.5", features = ["std"] }
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-graceful"] }
+libsui = "0.16"
+memory-stats = "1"
+multer = "3"
+futures-util = "0.3"
+notify = "8"
+postcard = { version = "1", features = ["use-std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+rquickjs = { version = "0.11", features = ["futures", "macro", "allocator"] }
+rusqlite = { version = "0.37", features = ["bundled", "limits", "hooks"] }
 serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+toml = "1"
+tracing = "0.1"
+
+# AbortSignal.timeout is replaced in runtime-js: llrt_timers keeps callbacks in
+# process globals, which a discarded runtime would leak.
+llrt_abort = "=0.8.1-beta"
+llrt_buffer = "=0.8.1-beta"
+llrt_console = "=0.8.1-beta"
+llrt_crypto = { version = "=0.8.1-beta", default-features = false, features = ["crypto-rust"] }
+llrt_events = "=0.8.1-beta"
+llrt_exceptions = "=0.8.1-beta"
+llrt_url = "=0.8.1-beta"
+llrt_util = "=0.8.1-beta"
+# llrt_crypto 0.8.1-beta does not compile against newer releases of these.
+rsa = "=0.10.0-rc.18"
+pkcs1 = "=0.8.0-rc.4"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "multipart"] }
 serde_json = "1"
-toml = "0.8"
-rusqlite = { version = "0.32", features = ["bundled"] }
-argon2 = "0.5"
-rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-url = "2"
-base64 = "0.22"
+tempfile = "3"
+
 [profile.release]
-opt-level = "z"
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"

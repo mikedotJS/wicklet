@@ -1,4 +1,5 @@
 /target/
-/example/node_modules/
-/example/dist/
-/example/data/
+**/node_modules/
+**/dist/
+**/data/
+.DS_Store

@@ -1,47 +1,141 @@
-use anyhow::{anyhow, bail, Context as _, Result};
-use hyper::{body::{Bytes, Incoming}, service::service_fn, Request, Response};
-use http_body_util::{BodyExt, Full, Limited};
-use rquickjs::{Context, Runtime, Module, Function, Value};
-use serde::Deserialize;
-use serde_json::{json, Value as J};
-use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex, mpsc}, path::PathBuf, time::{Duration, Instant}};
-use tokio::{net::TcpListener, sync::{oneshot, Semaphore}};
-use rusqlite::{Connection, types::{Value as Sql, ValueRef}};
-const MAX: usize = 8 * 1024 * 1024;
-fn one()->usize{1} fn memory()->usize{16} fn queue()->usize{64}
-#[derive(Deserialize)] struct Config { socket: Vec<Socket>, service: Vec<Service> }
-#[derive(Deserialize)] struct Socket { listen:String, routes:Vec<Route> }
-#[derive(Deserialize)] struct Route { host:Option<String>, path:Option<String>, service:String }
-#[derive(Clone,Deserialize)] struct Service { name:String, entry:PathBuf, #[serde(default="one")] instances:usize, #[serde(default="memory")] memory_limit_mb:usize, #[serde(default="queue")] queue_capacity:usize, #[serde(default)] bindings:HashMap<String,Binding>, #[serde(default)] fetch_allow:Vec<String> }
-#[derive(Clone,Deserialize)] #[serde(untagged)] enum Binding { Sqlite{sqlite:PathBuf}, Password{argon2id:Argon}, Service{service:String}, Env{env:String} }
-#[derive(Clone,Deserialize)] struct Argon { #[serde(default="mem_cost")] memory_kib:u32, #[serde(default="time_cost")] iterations:u32, #[serde(default="lanes")] parallelism:u32 }
-fn mem_cost()->u32{19456} fn time_cost()->u32{2} fn lanes()->u32{1}
-type Db=Arc<Mutex<Connection>>;
-struct Job { req:J, reply:oneshot::Sender<Result<J>>, _slot:tokio::sync::OwnedSemaphorePermit }
-struct Pool { tx:mpsc::Sender<Job>, slots:Arc<Semaphore> }
-type Registry=Arc<Mutex<HashMap<String,Arc<Pool>>>>;
-#[derive(Clone)] struct Host { service:Service, db:HashMap<String,Db>, registry:Registry, client:reqwest::Client }
-impl Pool { async fn call(&self,req:J)->Result<J>{ let _slot=self.slots.clone().try_acquire_owned().map_err(|_|anyhow!("queue full"))?; let (tx,rx)=oneshot::channel(); self.tx.send(Job{req,reply:tx,_slot})?; rx.await? } }
-fn bytes(v:&J)->Result<Vec<u8>> { let a=v.as_array().context("expected bytes")?; a.iter().map(|x|x.as_u64().filter(|n|*n<=255).map(|n|n as u8).context("invalid byte")).collect() }
-fn sql_value(v:&J)->Result<Sql>{Ok(match v {J::Null=>Sql::Null,J::Bool(b)=>Sql::Integer(*b as i64),J::Number(n)=>if let Some(i)=n.as_i64(){Sql::Integer(i)}else{Sql::Real(n.as_f64().context("number")?)},J::String(s)=>Sql::Text(s.clone()),J::Array(_)=>Sql::Blob(bytes(v)?),_=>bail!("unsupported SQLite parameter")})}
-fn query(c:&Connection,a:&J)->Result<J>{let sql=a["sql"].as_str().context("sql")?; let params=a["params"].as_array().context("params")?.iter().map(sql_value).collect::<Result<Vec<_>>>()?; let mut stmt=c.prepare(sql)?; let count=stmt.column_count(); let mut rows=vec![]; if count==0 {stmt.execute(rusqlite::params_from_iter(params))?;}else{let mut cursor=stmt.query(rusqlite::params_from_iter(params))?; while let Some(row)=cursor.next()?{let mut r=vec![];for i in 0..count{r.push(match row.get_ref(i)?{ValueRef::Null=>J::Null,ValueRef::Integer(n)=>json!(n),ValueRef::Real(n)=>json!(n),ValueRef::Text(s)=>json!(std::str::from_utf8(s)?),ValueRef::Blob(b)=>json!(b)});}rows.push(r);if a["method"]=="get"{break}}} Ok(json!({"rows":rows}))}
-impl Host {
- async fn dispatch(self,op:String,a:J)->Result<J>{match op.as_str(){
- "sleep"=>{tokio::time::sleep(Duration::from_millis(a.as_u64().unwrap_or(0).min(30000))).await;Ok(J::Null)},
- "fetch"=>{let u=url::Url::parse(a["url"].as_str().context("url")?)?; if !matches!(u.scheme(),"http"|"https") || !self.service.fetch_allow.iter().any(|h|Some(h.as_str())==u.host_str()){bail!("outbound host denied")} let mut r=self.client.request(reqwest::Method::from_bytes(a["method"].as_str().context("method")?.as_bytes())?,u); for h in a["headers"].as_array().context("headers")?{r=r.header(h[0].as_str().context("header")?,h[1].as_str().context("header")?);} let b=bytes(&a["body"])?;if !b.is_empty(){r=r.body(b);}let mut res=r.send().await?;let status=res.status().as_u16();let headers:Vec<_>=res.headers().iter().map(|(k,v)|(k.to_string(),v.to_str().unwrap_or("").to_string())).collect();let mut body=vec![];while let Some(chunk)=res.chunk().await?{if body.len()+chunk.len()>MAX{bail!("response too large")}body.extend_from_slice(&chunk);}Ok(json!({"status":status,"headers":headers,"body":body}))},
- "service"=>{let name=a["binding"].as_str().context("binding")?;let Some(Binding::Service{service})=self.service.bindings.get(name) else{bail!("binding denied")};let pool=self.registry.lock().unwrap().get(service).cloned().context("service missing")?;tokio::time::timeout(Duration::from_secs(30),pool.call(a["request"].clone())).await?},
- "db"=>{let db=self.db.get(a["binding"].as_str().context("binding")?).cloned().context("database denied")?;tokio::task::spawn_blocking(move||{let mut c=db.lock().unwrap();if let Some(stmts)=a["batch"].as_array(){let tx=c.transaction()?;let out=stmts.iter().map(|s|query(&tx,s)).collect::<Result<Vec<_>>>()?;tx.commit()?;Ok(json!(out))}else{query(&c,&a)}}).await?},
- "password"=>{let Some(Binding::Password{argon2id:p})=self.service.bindings.get(a["binding"].as_str().context("binding")?) else{bail!("binding denied")};let p=p.clone();tokio::task::spawn_blocking(move||{use argon2::{Argon2,Algorithm,Version,Params,PasswordHasher,PasswordVerifier,password_hash::{SaltString,PasswordHash}};let password=a["password"].as_str().context("password")?.as_bytes();if a["method"]=="hash"{let engine=Argon2::new(Algorithm::Argon2id,Version::V0x13,Params::new(p.memory_kib,p.iterations,p.parallelism,None).map_err(|e|anyhow!(e.to_string()))?);let salt=SaltString::generate(&mut rand::rngs::OsRng);Ok(json!(engine.hash_password(password,&salt).map_err(|e|anyhow!(e.to_string()))?.to_string()))}else{let hash=PasswordHash::new(a["phc"].as_str().context("phc")?).map_err(|e|anyhow!(e.to_string()))?;Ok(json!(Argon2::default().verify_password(password,&hash).is_ok()))}}).await?},
- _=>bail!("unknown host operation")}}
+mod alloc;
+mod compile;
+mod config;
+mod engine;
+mod host;
+mod metrics;
+mod pool;
+mod server;
+
+use anyhow::{Context as _, Result};
+use clap::{Parser, Subcommand};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+
+#[derive(Parser)]
+#[command(
+    name = "hono-runtime",
+    version,
+    about = "A small runtime for Hono apps"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
 }
-struct Engine { rt:Runtime, ctx:Context, completions:mpsc::Receiver<(u32,Result<J>)>, deadline:Arc<Mutex<Instant>> }
-impl Engine {
- fn new(host:Host,source:&str,handle:tokio::runtime::Handle)->Result<Self>{let rt=Runtime::new()?;rt.set_memory_limit(host.service.memory_limit_mb*1024*1024);let deadline=Arc::new(Mutex::new(Instant::now()+Duration::from_secs(30)));let d=deadline.clone();rt.set_interrupt_handler(Some(Box::new(move||Instant::now()>*d.lock().unwrap())));let ctx=Context::full(&rt)?;let (tx,rx)=mpsc::channel();let mut bindings=serde_json::Map::new();for (k,b) in &host.service.bindings{bindings.insert(k.clone(),match b{Binding::Sqlite{..}=>json!({"kind":"db"}),Binding::Password{..}=>json!({"kind":"password"}),Binding::Service{..}=>json!({"kind":"service"}),Binding::Env{env}=>json!({"kind":"env","value":std::env::var(env)?})});}
- ctx.with(|c|->Result<()>{let g=c.globals();g.set("__hostStart",Function::new(c.clone(),move|id:u32,op:String,payload:String|{let h=host.clone();let tx=tx.clone();handle.spawn(async move{let result=match serde_json::from_str(&payload){Ok(a)=>h.dispatch(op,a).await,Err(e)=>Err(e.into())};let _=tx.send((id,result));});})?)?;g.set("__random",Function::new(c.clone(),|n:u32|{use rand::RngCore;let mut b=vec![0u8;n.min(65536) as usize];rand::rngs::OsRng.fill_bytes(&mut b);serde_json::to_string(&b).unwrap()})?)?;g.set("__log",Function::new(c.clone(),|s:String|eprintln!("{s}"))?)?;g.set("__url",Function::new(c.clone(),|s:String,base:String|->String{let u=if base.is_empty(){url::Url::parse(&s)}else{url::Url::parse(&base).and_then(|b|b.join(&s))};match u{Ok(u)=>json!({"href":u.as_str(),"protocol":format!("{}:",u.scheme()),"hostname":u.host_str().unwrap_or(""),"host":match u.port(){Some(p)=>format!("{}:{p}",u.host_str().unwrap_or("")),None=>u.host_str().unwrap_or("").to_string()},"port":u.port().map(|p|p.to_string()).unwrap_or_default(),"pathname":u.path(),"search":u.query().map(|s|format!("?{s}")).unwrap_or_default(),"hash":u.fragment().map(|s|format!("#{s}")).unwrap_or_default(),"origin":u.origin().ascii_serialization()}).to_string(),Err(_)=>"null".into()}})?)?;g.set("__bindingsJSON",J::Object(bindings).to_string())?;c.eval::<(),_>(include_str!("web.js"))?;let (m,p)=Module::declare(c.clone(),"app.js",source.as_bytes())?.eval()?;p.finish::<()>()?;let app:Value=m.namespace()?.get("default")?;g.set("__app",app)?;c.eval::<(),_>("if (typeof __app.fetch !== 'function') throw new Error('default export must expose fetch')")?;Ok(())})?;Ok(Self{rt,ctx,completions:rx,deadline}) }
- fn call(&self,req:J,reply:&mut Option<oneshot::Sender<Result<J>>>)->Result<()> {let until=Instant::now()+Duration::from_secs(30);*self.deadline.lock().unwrap()=until;self.ctx.with(|c|->Result<()>{let f:Function=c.globals().get("__dispatch")?;f.call::<_,()>((req.to_string(),))?;Ok(())})?;loop{while self.rt.execute_pending_job().map_err(|_|anyhow!("JS job failed"))?{if Instant::now()>until{bail!("deadline exceeded")}}let (response,done,error):(Option<String>,bool,Option<String>)=self.ctx.with(|c|->Result<_>{let g=c.globals();Ok((g.get("__response")?,g.get("__done")?,g.get("__error")?))})?;if let Some(e)=error{bail!("{e}")}if let Some(r)=response{if let Some(tx)=reply.take(){let _=tx.send(serde_json::from_str(&r).map_err(Into::into));}}if done{return Ok(())}if Instant::now()>until{bail!("deadline exceeded")}match self.completions.recv_timeout(Duration::from_millis(10)){Ok((id,r))=>{let (ok,v)=match r{Ok(v)=>(true,v),Err(e)=>(false,json!(e.to_string()))};self.ctx.with(|c|->Result<()>{let f:Function=c.globals().get("__settle")?;f.call::<_,()>((id,ok,v.to_string()))?;Ok(())})?},Err(mpsc::RecvTimeoutError::Timeout)=>{},Err(_)=>bail!("host disconnected")}} }
+
+#[derive(Subcommand)]
+enum Command {
+    /// Start all sockets and services
+    Serve {
+        config: PathBuf,
+        /// Recreate a service's runtimes when its bundle changes
+        #[arg(long)]
+        watch: bool,
+    },
+    /// Load every bundle, validate bindings, then exit
+    Check { config: PathBuf },
+    /// Write one binary with the configuration and bundles embedded
+    Compile {
+        config: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Run a bundle once (migrations, tests)
+    Run {
+        file: PathBuf,
+        /// Take bindings from this configuration
+        #[arg(long, requires = "service")]
+        config: Option<PathBuf>,
+        /// Service whose bindings are passed as `env`
+        #[arg(long, requires = "config")]
+        service: Option<String>,
+    },
 }
-fn matches(r:&Route,host:&str,path:&str)->bool{r.host.as_ref().map_or(true,|h|h.eq_ignore_ascii_case(host))&&r.path.as_ref().map_or(true,|p|if let Some(prefix)=p.strip_suffix('*'){path.starts_with(prefix)}else{path==p})}
-fn response(status:u16,body:impl Into<Bytes>)->Response<Full<Bytes>>{Response::builder().status(status).body(Full::new(body.into())).unwrap()}
-async fn http(req:Request<Incoming>,routes:Arc<Vec<Route>>,registry:Registry)->Response<Full<Bytes>>{let (parts,body)=req.into_parts();let authority=parts.headers.get("host").and_then(|v|v.to_str().ok()).unwrap_or("localhost");let host=authority.split(':').next().unwrap_or(authority);let Some(route)=routes.iter().filter(|r|matches(r,host,parts.uri.path())).max_by_key(|r|(r.host.is_some(),r.path.as_ref().map_or(0,|p|p.len()))) else{return response(404,"Not found")};let pool=registry.lock().unwrap().get(&route.service).cloned().unwrap();let Ok(body)=Limited::new(body,MAX).collect().await else{return response(413,"Body too large")};let headers:Vec<_>=parts.headers.iter().map(|(k,v)|(k.as_str(),v.to_str().unwrap_or(""))).collect();let req=json!({"url":format!("http://{authority}{}",parts.uri.path_and_query().map(|p|p.as_str()).unwrap_or("/")),"method":parts.method.as_str(),"headers":headers,"body":body.to_bytes().to_vec()});match pool.call(req).await{Ok(v)=>{let mut b=Response::builder().status(v["status"].as_u64().unwrap_or(500) as u16);if let Some(h)=v["headers"].as_array(){for h in h{if let (Some(k),Some(val))=(h[0].as_str(),h[1].as_str()){if !matches!(k,"content-length"|"transfer-encoding"|"connection"){b=b.header(k,val)}}}}b.body(Full::new(Bytes::from(bytes(&v["body"]).unwrap_or_default()))).unwrap_or_else(|_|response(500,"Invalid response"))},Err(e)=>{eprintln!("{e:#}");response(if e.to_string()=="queue full"{503}else{500},"Service unavailable")}}}
-#[tokio::main] async fn main()->Result<()>{let args:Vec<_>=std::env::args().collect();if args.len()!=3||!matches!(args[1].as_str(),"serve"|"check"){bail!("usage: hono-runtime <serve|check> config.toml")}let config:Config=toml::from_str(&std::fs::read_to_string(&args[2])?)?;let base=PathBuf::from(&args[2]).parent().unwrap().to_path_buf();let names:HashSet<_>=config.service.iter().map(|s|s.name.clone()).collect();if names.len()!=config.service.len(){bail!("duplicate service")}let registry:Registry=Arc::new(Mutex::new(HashMap::new()));let mut files=HashSet::new();let client=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15)).build()?;for mut s in config.service{if s.instances==0||s.memory_limit_mb==0||s.instances>128{bail!("invalid instance or memory limit")}s.entry=base.join(&s.entry);let source=Arc::new(std::fs::read_to_string(&s.entry)?);let mut db=HashMap::new();for (k,b) in &s.bindings{match b{Binding::Sqlite{sqlite}=>{let p=base.join(sqlite);if let Some(parent)=p.parent(){std::fs::create_dir_all(parent)?;}let c=Connection::open(&p)?;if !files.insert(p.canonicalize()?){bail!("database file shared")};c.pragma_update(None,"journal_mode","WAL")?;db.insert(k.clone(),Arc::new(Mutex::new(c)));},Binding::Service{service} if !names.contains(service)=>bail!("unknown service {service}"),_=>{}}}let host=Host{service:s.clone(),db,registry:registry.clone(),client:client.clone()};let (tx,rx)=mpsc::channel::<Job>();let rx=Arc::new(Mutex::new(rx));registry.lock().unwrap().insert(s.name.clone(),Arc::new(Pool{tx,slots:Arc::new(Semaphore::new(s.instances+s.queue_capacity))}));for _ in 0..s.instances{let host=host.clone();let source=source.clone();let rx=rx.clone();let handle=tokio::runtime::Handle::current();let (ready,wait)=oneshot::channel();std::thread::spawn(move||{let mut engine=match Engine::new(host.clone(),&source,handle.clone()){Ok(e)=>{let _=ready.send(Ok(()));Some(e)},Err(e)=>{let _=ready.send(Err(e));return}};loop{let job={let guard=rx.lock().unwrap();guard.recv()};let Ok(job)=job else{break};let mut reply=Some(job.reply);let result=(||{if engine.is_none(){engine=Some(Engine::new(host.clone(),&source,handle.clone())?);}engine.as_ref().unwrap().call(job.req,&mut reply)})();if let Err(e)=result{eprintln!("runtime recycled: {e:#}");engine=None;if let Some(tx)=reply.take(){let _=tx.send(Err(e));}}}});wait.await??;}}
- for socket in &config.socket{for route in &socket.routes{if !names.contains(&route.service){bail!("unknown route service")}}}if args[1]=="check"{println!("Configuration and bundles loaded");return Ok(())}let mut listeners=vec![];for socket in config.socket{listeners.push((TcpListener::bind(&socket.listen).await?,Arc::new(socket.routes)));}for (listener,routes) in listeners{let registry=registry.clone();tokio::spawn(async move{loop{let Ok((stream,_))=listener.accept().await else{continue};let routes=routes.clone();let registry=registry.clone();tokio::spawn(async move{let _=hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream),service_fn(move|req|{let routes=routes.clone();let registry=registry.clone();async move{Ok::<_,std::convert::Infallible>(http(req,routes,registry).await)}})).await;});}});}tokio::signal::ctrl_c().await?;Ok(())}
+
+/// `run`: evaluate a module, then call its default export, if a function.
+async fn run_once(file: PathBuf, config: Option<PathBuf>, service: Option<String>) -> Result<()> {
+    let source = std::fs::read_to_string(&file)
+        .with_context(|| format!("cannot read {}", file.display()))?;
+    let registry = Arc::new(pool::Registry::default());
+    let main = tokio::runtime::Handle::current();
+    let (service, base) = match (config, service) {
+        (Some(path), Some(name)) => {
+            let app = server::App::Files(path.clone());
+            let loaded = app.load()?;
+            // Service bindings need the other services running.
+            registry.replace(server::build_pools(&loaded, &registry).await?);
+            let service = loaded
+                .config
+                .services
+                .into_iter()
+                .find(|s| s.name == name)
+                .with_context(|| format!("no service named `{name}`"))?;
+            (service, server::base_of(&path))
+        }
+        _ => {
+            let service = config::Config::parse("[[service]]\nname = \"run\"\nentry = \"run.js\"\nmemory_limit_mb = 256\ntimeout_ms = 300000\n")?
+                .services
+                .remove(0);
+            (service, PathBuf::from("."))
+        }
+    };
+    let grants = pool::grants(&service, &base, &registry, &main, &mut HashMap::new())?;
+    // The engine needs its own thread and current-thread runtime.
+    let task = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let engine = engine::Engine::new(
+                    grants,
+                    &engine::Script::Source(source.into()),
+                    service.memory_limit_mb << 20,
+                    Duration::from_millis(service.timeout_ms),
+                    Arc::default(),
+                    false,
+                )
+                .await?;
+                if engine.unhealthy() {
+                    anyhow::bail!("script failed with an uncaught error");
+                }
+                Ok(())
+            })
+    });
+    task.await?
+}
+
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        // I/O only: JS runs on the instance threads.
+        .worker_threads(2)
+        .max_blocking_threads(16)
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        // A compiled binary serves its embedded application.
+        if let Some(app) = compile::embedded()? {
+            return server::serve(app, false).await;
+        }
+        match Cli::parse().command {
+            Command::Serve { config, watch } => {
+                server::serve(server::App::Files(config), watch).await
+            }
+            Command::Check { config } => {
+                let loaded = server::App::Files(config).load()?;
+                let registry = Arc::new(pool::Registry::default());
+                server::build_pools(&loaded, &registry).await?;
+                println!("OK: {} service(s) loaded", loaded.config.services.len());
+                Ok(())
+            }
+            Command::Compile { config, output } => {
+                compile::compile(&config, &output).await?;
+                println!("wrote {}", output.display());
+                Ok(())
+            }
+            Command::Run {
+                file,
+                config,
+                service,
+            } => run_once(file, config, service).await,
+        }
+    })
+}

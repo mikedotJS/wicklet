@@ -1,0 +1,15 @@
+[[socket]]
+listen = "127.0.0.1:8080"
+routes = [{path="/auth/*", service="auth"}, {path="/*",service="api"}]
+[[service]]
+name = "api"
+entry = "dist/index.js"
+instances = 2
+memory_limit_mb = 16
+bindings.DB = {sqlite="data/api.sqlite"}
+bindings.AUTH = {service="auth"}
+fetch_allow = ["api.github.com"]
+[[service]]
+name = "auth"
+entry = "dist/auth.js"
+bindings.PASSWORDS = {argon2id={}}

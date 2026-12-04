@@ -1,0 +1,1 @@
+{"private":true,"type":"module","scripts":{"build":"esbuild src/index.ts src/auth.ts --bundle --format=esm --platform=neutral --target=es2023 --outdir=dist"},"dependencies":{"hono":"^4.0.0","drizzle-orm":"^0.44.0"},"devDependencies":{"esbuild":"^0.25.0"}}

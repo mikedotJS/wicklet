@@ -1,0 +1,4 @@
+/target/
+/example/node_modules/
+/example/dist/
+/example/data/

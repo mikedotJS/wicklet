@@ -16,6 +16,7 @@ use std::{
     path::Path,
     rc::Rc,
     sync::Arc,
+    task::Poll,
     time::{Duration, Instant},
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -137,12 +138,28 @@ impl Drop for Ticket {
     }
 }
 
+/// Returns to the caller once. Unlike `tokio::task::yield_now` it does not wait
+/// for a turn of the I/O driver, which costs a third of the throughput.
+async fn yield_to_jobs() {
+    let mut yielded = false;
+    std::future::poll_fn(|context| {
+        if std::mem::replace(&mut yielded, true) {
+            return Poll::Ready(());
+        }
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+}
+
 /// One engine's view of its databases.
 #[derive(Default)]
 pub struct Session {
     dbs: HashMap<String, Db>,
     held: RefCell<HashMap<String, Slot>>,
     pending: Rc<Cell<usize>>,
+    /// Whether the current request issued any query.
+    issued: Cell<bool>,
 }
 
 impl Session {
@@ -210,6 +227,7 @@ impl Session {
     }
 
     pub fn ticket(&self) -> Ticket {
+        self.issued.set(true);
         self.pending.set(self.pending.get() + 1);
         Ticket(self.pending.clone())
     }
@@ -217,9 +235,13 @@ impl Session {
     /// Resolves once every query is done, awaited by the app or not, including
     /// those chained on them. Must be polled while the JS context is driven.
     pub async fn idle(&self) {
+        // Free for the requests that never touch a database.
+        if !self.issued.replace(false) {
+            return;
+        }
         loop {
             // Lets continuations of the last query run and issue the next.
-            tokio::task::yield_now().await;
+            yield_to_jobs().await;
             if self.pending.get() == 0 {
                 break;
             }

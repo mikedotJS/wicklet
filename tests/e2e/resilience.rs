@@ -319,7 +319,9 @@ async fn a_client_that_never_reads_is_disconnected() {
     deaf.write_all(b"GET /huge HTTP/1.1\r\nHost: x\r\n\r\n")
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_secs(13)).await;
+    // The kernel may still grow its buffer a few times, which restarts the
+    // 10 s stall timer: give it the time to settle.
+    tokio::time::sleep(Duration::from_secs(45)).await;
     let mut total = 0;
     let mut chunk = vec![0u8; 64 * 1024];
     loop {

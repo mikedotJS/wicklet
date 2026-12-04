@@ -142,7 +142,8 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
   work are done.
 - A long stream (SSE) holds its instance and is cut at `timeout_ms`. A client
   reading a streamed response slowly holds it too; one that stops reading is
-  disconnected after 10 s.
+  disconnected once writes have stalled for 10 s (under a minute in practice,
+  since the kernel keeps absorbing a little).
 - Uploads must keep up: 10 s for the first 64 KiB, then at least 16 KiB/s on
   average.
 - Database queries you do not `await` still run before the instance takes its

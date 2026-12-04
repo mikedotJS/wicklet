@@ -6,6 +6,7 @@ let generation = Math.floor(Math.random() * 1e9)
 const hoard: unknown[] = []
 
 app.get('/generation', (c) => c.json({ generation }))
+app.post('/generation', async (c) => c.text(await c.req.text()))
 app.get('/spin', () => { for (;;) {} })
 app.get('/await-spin', async () => { for (;;) await null })
 app.get('/microtask-spin', () => new Promise(() => { const again = () => queueMicrotask(again); again() }))
@@ -67,6 +68,16 @@ app.get('/wait-until', (c) => {
   return c.text('now')
 })
 app.get('/unhandled', (c) => { Promise.reject(new Error('floating')); return c.text('ok') })
+let ticks = 0
+app.get('/start-ticking', (c) => {
+  setInterval(() => ticks++, 5)
+  AbortSignal.timeout(60_000)
+  return c.text('ticking')
+})
+app.get('/ticks', async (c) => {
+  await new Promise((r) => setTimeout(r, 50))
+  return c.json({ ticks })
+})
 app.get('/leak', (c) => c.text('x'.repeat(100_000)))
 
 // No onError for this one: the rejection reaches the host.

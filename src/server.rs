@@ -8,7 +8,7 @@ use crate::{
     pool::{self, Pool, Registry},
 };
 use anyhow::{Context as _, Result};
-use http_body_util::Limited;
+use http_body_util::{BodyExt, Limited};
 use hyper::{body::Incoming, header, service::service_fn, Request};
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -30,6 +30,9 @@ use tokio::{
 
 const MAX_CONNECTIONS: usize = 4096;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bodies up to this size are read before taking an instance.
+const PREBUFFER: u64 = 64 << 10;
+const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 
 /// Where the configuration and bundles come from.
@@ -192,6 +195,18 @@ async fn handle(request: Request<Incoming>, address: SocketAddr, shared: Shared)
     };
     parts.uri = uri;
     let body = net::boxed(Limited::new(body, pool.max_body));
+    // A slow upload must not hold an instance: small bodies are read first,
+    // larger ones are streamed but may not stall.
+    let body = match declared {
+        Some(n) if n <= PREBUFFER => {
+            match tokio::time::timeout(BODY_IDLE_TIMEOUT, body.collect()).await {
+                Ok(Ok(read)) => net::full(read.to_bytes()),
+                Ok(Err(_)) => return plain(400, "Bad Request"),
+                Err(_) => return plain(408, "Request Timeout"),
+            }
+        }
+        _ => net::idle_timeout(body, BODY_IDLE_TIMEOUT),
+    };
     pool.call(Request::from_parts(parts, body)).await
 }
 

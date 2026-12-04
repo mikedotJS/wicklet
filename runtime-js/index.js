@@ -218,6 +218,7 @@ globalThis.__init = (native, descriptors) => {
     // rejection makes the host discard this runtime.
     define('__dispatch', async (method, url, headers, read, out) => {
       const waits = []
+      const firstTimer = timerId
       const request = new Request(url, { method, headers })
       if (read !== null) request._setBody(nativeSource(read))
       const response = await app.fetch(request, env, executionContext(waits))
@@ -242,6 +243,9 @@ globalThis.__init = (native, descriptors) => {
         out.finish()
       }
       await settle(waits)
+      // Timers started by a request end with it; they would otherwise pile up
+      // and fire during later ones.
+      for (const id of timers) if (id > firstTimer) clear(id)
     })
   })
 

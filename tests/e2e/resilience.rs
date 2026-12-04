@@ -246,3 +246,31 @@ async fn memory_is_stable_across_many_requests() {
     let after = heap().await;
     assert!(after < warm + (2 << 20), "heap grew from {warm} to {after}");
 }
+
+#[tokio::test]
+async fn timers_end_with_their_request() {
+    let s = chaos("");
+    for _ in 0..3 {
+        assert_eq!(get(&s, "/start-ticking").await.0, 200);
+    }
+    assert_eq!(get(&s, "/ticks").await.1, r#"{"ticks":0}"#);
+}
+
+/// A client that stalls mid-upload must not hold the only instance.
+#[tokio::test]
+async fn stalled_uploads_do_not_pin_an_instance() {
+    use tokio::io::AsyncWriteExt;
+    let s = chaos("timeout_ms = 20000");
+    let address = s.url.strip_prefix("http://").unwrap();
+    let mut stalled = tokio::net::TcpStream::connect(address).await.unwrap();
+    stalled
+        .write_all(
+            b"POST /generation HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n0123456789",
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    assert_eq!(get(&s, "/generation").await.0, 200);
+    assert!(started.elapsed() < Duration::from_secs(2));
+}

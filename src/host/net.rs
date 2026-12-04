@@ -54,6 +54,19 @@ pub async fn drain(mut body: BoxBody) {
     let _ = tokio::time::timeout(Duration::from_secs(10), read).await;
 }
 
+/// Fails a body whose sender goes quiet for `limit`.
+pub fn idle_timeout(body: BoxBody, limit: Duration) -> BoxBody {
+    let frames = futures_util::stream::unfold(Some(body), move |body| async move {
+        let mut body = body?;
+        match tokio::time::timeout(limit, body.frame()).await {
+            Ok(Some(frame)) => Some((frame, Some(body))),
+            Ok(None) => None,
+            Err(_) => Some((Err(BoxError::from("body read timed out")), None)),
+        }
+    });
+    boxed(StreamBody::new(Box::pin(frames)))
+}
+
 /// Header values travel as byte strings (one char per byte), as in Fetch.
 pub fn header_text(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| b as char).collect()

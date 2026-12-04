@@ -13,7 +13,7 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 | `TextEncoder`/`Decoder`, streams, `FormData`, `Blob`, `File` | Testé | idem |
 | `console`, timers, `queueMicrotask`, `atob`/`btoa`, `structuredClone` | Testé | idem |
 | `AbortController`, `AbortSignal` | Testé | idem |
-| `crypto.getRandomValues`, `randomUUID`, `subtle` SHA-256/HMAC/PBKDF2 | Testé | vecteurs connus, `hono/jwt`, cookies signés |
+| `crypto.getRandomValues`, `randomUUID`, `subtle` SHA-256/HMAC/PBKDF2 | Testé | vecteurs connus, `hono/jwt`, cookies signés ; noms d'algorithmes insensibles à la casse (corrigé le 2026-12-04) |
 | Absence de `node:*`, `process`, `Buffer`, `require`, WebAssembly | Testé | `apps/src/web.ts` (`absent`), `check` |
 | Corps de requête et de réponse en flux | Testé | arrivée incrémentale vérifiée ; petits corps (≤ 64 Kio) lus d'avance |
 | SQLite embarqué, `query`/`batch`, WAL, base non partagée | Testé | `e2e/bindings.rs` |
@@ -41,14 +41,6 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 | Comparaison Node / Bun / Deno | Testé | BENCHMARKS.md |
 | CI GitHub Actions | Non testé | étapes jouées localement ; jamais exécutée sur GitHub (aucun dépôt distant) |
 | Binaires de release publiés par la CI | Non testé | idem |
-
-## Défauts ouverts
-
-- `crypto.subtle` refuse le nom d'algorithme `ed25519` en minuscules
-  (« Algorithm not supported ») alors que WebCrypto est insensible à la casse ;
-  `Ed25519` fonctionne. `discord-interactions` utilise la forme minuscule et
-  rejette donc toutes les signatures. À corriger avec un test de non-régression,
-  en vérifiant aussi les autres noms (`hmac`, `pbkdf2`, `hash`).
 
 ## Non couvert
 
@@ -88,6 +80,8 @@ Depuis un clone neuf, macOS arm64 : `cargo fmt --check`, `cargo clippy
 (6 tests unitaires + 36 de bout en bout), 358 tests Hono, typage de l'exemple,
 `src/js/runtime.js` à jour : tout vert. Mêmes 42 tests verts sur Linux aarch64
 musl et x86_64 musl (émulé).
+Après le correctif `crypto.subtle` (JavaScript seul) : tests macOS debug et
+release et 358 tests Hono verts ; Linux non rejoué.
 
 Problèmes non résolus : aucun bloquant. Le test « client qui ne lit jamais » dure
 45 s, car le noyau relance le délai d'écriture en agrandissant son tampon.

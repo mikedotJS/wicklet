@@ -145,6 +145,35 @@ const cases: Record<string, () => unknown> = {
     const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: enc.encode('salt'), iterations: 2, hash: 'SHA-256' }, base, 256)
     same(hex(bits), 'ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43', 'pbkdf2')
   },
+  // WebCrypto matches algorithm names without regard to case.
+  async subtleNameCase() {
+    const { subtle } = crypto
+    const bytes = (h: string) => new Uint8Array(h.match(/../g)!.map((b) => parseInt(b, 16)))
+    // RFC 8032, test 1: empty message. The form discord-interactions uses.
+    const ed = { name: 'ed25519', namedCurve: 'ed25519' }
+    const pub = bytes('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a')
+    const sig = bytes('e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b')
+    const verifier = await subtle.importKey('raw', pub, ed, false, ['verify'])
+    check(await subtle.verify(ed, verifier, sig, new Uint8Array()), 'ed25519')
+
+    const data = enc.encode('abc')
+    same((await subtle.digest({ name: 'sha-256' }, data)).byteLength, 32, 'digest')
+    const mac = await subtle.importKey('raw', enc.encode('key'), { name: 'hmac', hash: { name: 'sha-256' } }, false, ['sign', 'verify'])
+    check(await subtle.verify('Hmac', mac, await subtle.sign('hmac', mac, data), data), 'hmac')
+
+    const base = await subtle.importKey('raw', enc.encode('password'), 'pbkdf2', false, ['deriveBits', 'deriveKey'])
+    const kdf = { name: 'pbkdf2', salt: enc.encode('salt'), iterations: 2, hash: 'sha-256' }
+    same(hex(await subtle.deriveBits(kdf, base, 256)), 'ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43', 'pbkdf2')
+    const derived = await subtle.deriveKey(kdf, base, { name: 'aes-gcm', length: 256 }, true, ['encrypt', 'decrypt'])
+    const iv = new Uint8Array(12)
+    const sealed = await subtle.encrypt({ name: 'aes-gcm', iv }, derived, data)
+    same(new TextDecoder().decode(await subtle.decrypt({ name: 'Aes-Gcm', iv }, derived, sealed)), 'abc', 'aes')
+
+    const wrapper = await subtle.generateKey({ name: 'aes-kw', length: 256 }, false, ['wrapKey', 'unwrapKey'])
+    const wrapped = await subtle.wrapKey('raw', derived, wrapper as CryptoKey, 'aes-kw')
+    const back = await subtle.unwrapKey('raw', wrapped, wrapper as CryptoKey, 'aes-kw', 'aes-gcm', false, ['decrypt'])
+    same(new TextDecoder().decode(await subtle.decrypt({ name: 'aes-gcm', iv }, back, sealed)), 'abc', 'unwrap')
+  },
 }
 
 const app = new Hono()

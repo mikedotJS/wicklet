@@ -47,6 +47,9 @@ implementation departs from it.
   `-headerpad` (build.rs) or the injected load command overwrites code.
 - **Cross-compiling with `compile` is not supported**: it copies the running
   binary.
+- **`crypto.subtle` methods are wrapped** to match algorithm names regardless of
+  case and to accept the string form in `wrapKey`/`unwrapKey`: `llrt_crypto`
+  does neither.
 - **Timers are ours.** `llrt_timers` keeps callbacks in process globals, which a
   discarded runtime would leave behind.
 - **Argon2 verification has a cost ceiling** (4× configured, at least 256 MiB /

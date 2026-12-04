@@ -67,7 +67,38 @@ function textStreams() {
   return { TextEncoderStream, TextDecoderStream }
 }
 
+// WebCrypto matches algorithm names without regard to case; llrt_crypto only
+// accepts the canonical spelling.
+function normalizeAlgorithmNames(subtle) {
+  const canonical = new Map([
+    'RSASSA-PKCS1-v1_5', 'RSA-PSS', 'RSA-OAEP', 'ECDSA', 'ECDH', 'Ed25519', 'X25519',
+    'AES-CTR', 'AES-CBC', 'AES-GCM', 'AES-KW', 'HMAC', 'HKDF', 'PBKDF2',
+    'SHA-1', 'SHA-256', 'SHA-384', 'SHA-512',
+  ].map((name) => [name.toLowerCase(), name]))
+  const fix = (algorithm) => {
+    if (typeof algorithm === 'string') return canonical.get(algorithm.toLowerCase()) ?? algorithm
+    if (typeof algorithm?.name !== 'string') return algorithm
+    const { hash } = algorithm
+    return { ...algorithm, name: fix(algorithm.name), ...(hash !== undefined && { hash: fix(hash) }) }
+  }
+  // Method name -> positions of its algorithm arguments.
+  const methods = {
+    digest: [0], encrypt: [0], decrypt: [0], sign: [0], verify: [0], generateKey: [0],
+    deriveBits: [0], deriveKey: [0, 2], importKey: [2], wrapKey: [3], unwrapKey: [3, 4],
+  }
+  for (const [method, positions] of Object.entries(methods)) {
+    const original = subtle[method]
+    subtle[method] = (...args) => {
+      for (const i of positions) if (i < args.length) args[i] = fix(args[i])
+      // Key wrapping also rejects the string shorthand of an algorithm.
+      if (/wrap/i.test(method) && typeof args[3] === 'string') args[3] = { name: args[3] }
+      return original(...args)
+    }
+  }
+}
+
 globalThis.__init = (native, descriptors) => {
+  normalizeAlgorithmNames(crypto.subtle)
   useMultipartParser(native.multipart)
 
   // --- timers -------------------------------------------------------------

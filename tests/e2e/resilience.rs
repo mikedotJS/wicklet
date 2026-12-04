@@ -68,6 +68,17 @@ async fn memory_limit_discards_the_runtime() {
 }
 
 #[tokio::test]
+async fn native_apis_survive_an_exhausted_heap() {
+    let mut s = chaos("memory_limit_mb = 8\ntimeout_ms = 3000");
+    for slack in [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 500, 2000] {
+        let (status, body) = get(&s, &format!("/brink/{slack}")).await;
+        assert!(s.alive(), "slack {slack} killed the process");
+        assert!([200, 500, 504].contains(&status), "{slack}: {status} {body}");
+        assert_eq!(get(&s, "/generation").await.0, 200, "slack {slack}");
+    }
+}
+
+#[tokio::test]
 async fn discarding_with_pending_work_is_safe() {
     let mut s = chaos("");
     for _ in 0..20 {

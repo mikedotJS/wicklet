@@ -14,6 +14,37 @@ app.get('/stack', (c) => { const f = (): number => f() + 1; return c.json(f()) }
 // Hono's onError catches the out-of-memory error; the host must still notice.
 app.get('/oom', () => { for (;;) hoard.push(new Array(10_000).fill(hoard.length)) })
 app.get('/oom-bytes', () => { for (;;) hoard.push(new Uint8Array(1 << 20)) })
+// Calls native Web APIs at the edge of the heap limit: each must fail as a JS
+// error, never take the process down.
+app.get('/brink/:slack', async (c) => {
+  const keep: unknown[] = []
+  try { for (;;) keep.push(new Uint8Array(64 * 1024)) } catch {}
+  try { for (;;) keep.push({ a: [1, 2, 3] }) } catch {}
+  keep.length = Math.max(0, keep.length - Number(c.req.param('slack')))
+  const enc = new TextEncoder()
+  const work = [
+    () => enc.encode('x'.repeat(5000)),
+    () => new TextDecoder().decode(new Uint8Array(5000)),
+    () => new URL('http://example.com/a?b=1').searchParams.get('b'),
+    () => crypto.randomUUID(),
+    () => crypto.getRandomValues(new Uint8Array(4096)),
+    () => crypto.subtle.digest('SHA-256', new Uint8Array(5000)),
+    () => atob(btoa('y'.repeat(3000))),
+    () => new Blob(['z'.repeat(5000)]).arrayBuffer(),
+    () => new Headers({ a: 'b' }),
+    () => new Response('r'.repeat(5000)).text(),
+    () => structuredClone({ m: new Map([[1, 2]]) }),
+    () => new AbortController().abort(),
+    () => console.log('brink', { nested: [keep.length] }),
+    () => setTimeout(() => {}, 1),
+  ]
+  for (let round = 0; round < 30; round++) {
+    for (const task of work) {
+      try { keep.push(await task()) } catch {}
+    }
+  }
+  return c.text('survived')
+})
 app.get('/timer-throws', (c) => {
   setTimeout(() => { throw new Error('later') }, 5)
   return new Promise<Response>((r) => setTimeout(() => r(c.text('answered')), 40))

@@ -42,6 +42,14 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 | CI GitHub Actions | Non testé | étapes jouées localement ; jamais exécutée sur GitHub (aucun dépôt distant) |
 | Binaires de release publiés par la CI | Non testé | idem |
 
+## Défauts ouverts
+
+- `crypto.subtle` refuse le nom d'algorithme `ed25519` en minuscules
+  (« Algorithm not supported ») alors que WebCrypto est insensible à la casse ;
+  `Ed25519` fonctionne. `discord-interactions` utilise la forme minuscule et
+  rejette donc toutes les signatures. À corriger avec un test de non-régression,
+  en vérifiant aussi les autres noms (`hmac`, `pbkdf2`, `hash`).
+
 ## Non couvert
 
 - Tests Hono `basic-auth` : non exécutables (le fichier de test importe le module

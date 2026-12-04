@@ -50,9 +50,11 @@ async fn uncaught_errors_discard_the_runtime() {
     assert_recycled(&mut s, "/timer-throws", 200).await;
 
     let before = generation(&s).await;
-    let r = client().get(s.path("/broken-stream")).send().await.unwrap();
-    assert_eq!(r.status(), 200);
-    assert!(r.bytes().await.is_err(), "a truncated body looked complete");
+    // Depending on timing the error beats the flush of the response head.
+    if let Ok(r) = client().get(s.path("/broken-stream")).send().await {
+        assert_eq!(r.status(), 200);
+        assert!(r.bytes().await.is_err(), "a truncated body looked complete");
+    }
     assert_ne!(generation(&s).await, before);
 }
 
@@ -73,7 +75,10 @@ async fn native_apis_survive_an_exhausted_heap() {
     for slack in [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 500, 2000] {
         let (status, body) = get(&s, &format!("/brink/{slack}")).await;
         assert!(s.alive(), "slack {slack} killed the process");
-        assert!([200, 500, 504].contains(&status), "{slack}: {status} {body}");
+        assert!(
+            [200, 500, 504].contains(&status),
+            "{slack}: {status} {body}"
+        );
         assert_eq!(get(&s, "/generation").await.0, 200, "slack {slack}");
     }
 }

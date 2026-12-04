@@ -121,7 +121,7 @@ fn binding_descriptors<'js>(ctx: &Ctx<'js>, grants: &Grants) -> rquickjs::Result
 
 #[derive(Default)]
 struct Responder {
-    request_body: Option<SharedBody>,
+    request_body: Option<(SharedBody, tokio::runtime::Handle)>,
     reply: Option<oneshot::Sender<HttpResponse>>,
     chunks: Option<mpsc::Sender<Result<Frame<Data>, BoxError>>>,
 }
@@ -140,12 +140,14 @@ impl Responder {
         Ok(builder.body(body)?)
     }
 
-    /// Drops a request body nobody is reading, so the connection can move on.
+    /// Discards a request body nobody is reading, off the JS thread: an unread
+    /// body stalls its connection, and dropping it resets one still uploading.
     fn release_request_body(&mut self) {
-        if let Some(body) = self.request_body.take() {
-            if let Ok(mut body) = body.try_lock() {
-                *body = None;
-            }
+        let Some((body, main)) = self.request_body.take() else {
+            return;
+        };
+        if let Some(unread) = body.try_lock().ok().and_then(|mut b| b.take()) {
+            main.spawn(net::drain(unread));
         }
     }
 
@@ -354,7 +356,8 @@ impl Engine {
             && !matches!(parts.method, hyper::Method::GET | hyper::Method::HEAD);
 
         let body = has_body.then(|| host::shared(body));
-        responder.borrow_mut().request_body = body.clone();
+        let main = self.host.grants.main.clone();
+        responder.borrow_mut().request_body = body.clone().map(|b| (b, main));
 
         self.deadline
             .store(now_ms() + self.timeout.as_millis() as u64, Relaxed);

@@ -1,15 +1,32 @@
+# Three isolated Hono services in one process.
+#   npm run build
+#   export JWT_SECRET=$(openssl rand -hex 32) GREETING=Hello
+#   hono-runtime run dist/migrate.js --config config.toml --service auth
+#   hono-runtime serve config.toml
+
+[admin]
+listen = "127.0.0.1:9090"          # GET /__runtime/metrics
+
 [[socket]]
 listen = "127.0.0.1:8080"
-routes = [{path="/auth/*", service="auth"}, {path="/*",service="api"}]
+routes = [{ service = "api" }]
+
 [[service]]
 name = "api"
-entry = "dist/index.js"
+entry = "dist/api.js"
 instances = 2
 memory_limit_mb = 16
-bindings.DB = {sqlite="data/api.sqlite"}
-bindings.AUTH = {service="auth"}
-fetch_allow = ["api.github.com"]
+bindings.AUTH = { service = "auth" }
+bindings.GREETER = { service = "greeter" }
+
 [[service]]
 name = "auth"
 entry = "dist/auth.js"
-bindings.PASSWORDS = {argon2id={}}
+bindings.DB = { sqlite = "data/auth.sqlite" }
+bindings.PASSWORDS = { argon2id = {} }   # OWASP defaults
+bindings.JWT_SECRET = { env = "JWT_SECRET" }
+
+[[service]]
+name = "greeter"
+entry = "dist/greeter.js"
+bindings.GREETING = { env = "GREETING" }

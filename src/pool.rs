@@ -177,6 +177,7 @@ impl Pool {
     /// Queues a request; `503` when the queue is full.
     pub async fn call(&self, request: HttpRequest) -> HttpResponse {
         let Ok(slot) = self.slots.clone().try_acquire_owned() else {
+            tokio::spawn(net::drain(request.into_body()));
             self.metrics.rejected.fetch_add(1, Relaxed);
             let mut response = plain(503, "Service Unavailable");
             response.headers_mut().insert(

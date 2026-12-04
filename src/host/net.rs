@@ -39,6 +39,21 @@ pub async fn next_chunk(body: &mut BoxBody) -> Result<Option<Bytes>> {
     Ok(None)
 }
 
+/// Reads and discards a body nobody wants: dropping it instead resets a client
+/// that is still uploading. Bounded in time and size.
+pub async fn drain(mut body: BoxBody) {
+    let read = async {
+        let mut left = 64usize << 20;
+        while let Ok(Some(chunk)) = next_chunk(&mut body).await {
+            let Some(rest) = left.checked_sub(chunk.len()) else {
+                break;
+            };
+            left = rest;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(10), read).await;
+}
+
 /// Header values travel as byte strings (one char per byte), as in Fetch.
 pub fn header_text(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| b as char).collect()

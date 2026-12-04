@@ -183,6 +183,7 @@ async fn handle(request: Request<Incoming>, address: SocketAddr, shared: Shared)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok());
     if declared.is_some_and(|n| n > pool.max_body as u64) {
+        tokio::spawn(net::drain(net::boxed(body)));
         return plain(413, "Payload Too Large");
     }
     let path_and_query = parts.uri.path_and_query().map_or("/", |p| p.as_str());
@@ -399,15 +400,15 @@ pub async fn serve(app: App, watch: bool) -> Result<()> {
     if let Some(address) = admin {
         bound.push((Listeners::bind(address).await?, address, true));
     }
-    for (listener, address, is_admin) in bound {
-        listeners.spawn(listener, address, is_admin);
-    }
-
+    // Watching before announcing readiness, so no change is missed.
     let mut seen = sources(&loaded);
     let mut watching = match watch {
         true => Some(watch_bundles(&loaded)?),
         false => None,
     };
+    for (listener, address, is_admin) in bound {
+        listeners.spawn(listener, address, is_admin);
+    }
 
     loop {
         let change = async {

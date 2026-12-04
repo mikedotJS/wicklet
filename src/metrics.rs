@@ -69,9 +69,18 @@ fn render(registry: &Registry) -> String {
             pool.queue_depth()
         );
     }
+    let _ = writeln!(out, "# TYPE runtime_instances gauge");
+    for pool in &pools {
+        let _ = writeln!(
+            out,
+            "runtime_instances{{service=\"{}\"}} {}",
+            label(&pool.name),
+            pool.heaps().len()
+        );
+    }
     let _ = writeln!(out, "# TYPE runtime_heap_bytes gauge");
     for pool in &pools {
-        for (instance, heap) in pool.heaps.iter().enumerate() {
+        for (instance, heap) in pool.heaps() {
             let _ = writeln!(
                 out,
                 "runtime_heap_bytes{{service=\"{}\",instance=\"{instance}\"}} {}",

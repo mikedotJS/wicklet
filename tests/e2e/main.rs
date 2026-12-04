@@ -5,3 +5,4 @@ mod harness;
 mod http;
 mod lifecycle;
 mod resilience;
+mod scaling;

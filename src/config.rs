@@ -69,8 +69,14 @@ impl Route {
 pub struct Service {
     pub name: String,
     pub entry: PathBuf,
+    /// Instances always running.
     #[serde(default = "one")]
     pub instances: usize,
+    /// Ceiling when requests wait; fixed at `instances` when absent.
+    pub max_instances: Option<usize>,
+    /// How long extra instances must be unneeded before one is retired.
+    #[serde(default = "scale_down_after_ms")]
+    pub scale_down_after_ms: u64,
     #[serde(default = "memory_limit")]
     pub memory_limit_mb: usize,
     #[serde(default = "queue_capacity")]
@@ -91,6 +97,9 @@ pub struct Service {
 
 fn one() -> usize {
     1
+}
+fn scale_down_after_ms() -> u64 {
+    60_000
 }
 fn memory_limit() -> usize {
     16
@@ -159,6 +168,21 @@ impl Config {
             }
             if s.instances == 0 || s.instances > 128 {
                 bail!("service `{}`: instances must be between 1 and 128", s.name);
+            }
+            if s.max_instances
+                .is_some_and(|max| max < s.instances || max > 128)
+            {
+                bail!(
+                    "service `{}`: max_instances must be between instances and 128",
+                    s.name
+                );
+            }
+            // A floor, so that traffic cannot make instances churn.
+            if s.scale_down_after_ms < 1000 {
+                bail!(
+                    "service `{}`: scale_down_after_ms must be at least 1000",
+                    s.name
+                );
             }
             if s.memory_limit_mb < 2 || s.memory_limit_mb > 4096 {
                 bail!(
@@ -285,6 +309,9 @@ entry = "a.js"
     fn rejects_unknown_fields_and_bad_values() {
         assert!(error("instance = 2\n").contains("unknown field"));
         assert!(error("instances = 0\n").contains("instances"));
+        assert!(error("instances = 2\nmax_instances = 1\n").contains("max_instances"));
+        assert!(error("max_instances = 129\n").contains("max_instances"));
+        assert!(error("scale_down_after_ms = 10\n").contains("scale_down_after_ms"));
         assert!(error("fetch_allow = [\"https://x\"]\n").contains("bare host"));
         assert!(error("bindings.X = { service = \"nope\" }\n").contains("unknown service"));
     }

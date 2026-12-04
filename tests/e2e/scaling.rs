@@ -1,0 +1,183 @@
+//! `max_instances`: instances added while requests wait, retired once unneeded.
+
+use crate::harness::{bundle, client, service, socket, Server};
+use std::time::{Duration, Instant};
+
+const SCALING: &str = "max_instances = 4\nscale_down_after_ms = 1000";
+
+fn config(extra: &str) -> String {
+    format!(
+        "{}[admin]\nlisten = \"127.0.0.1:0\"\n{}{}",
+        socket("api"),
+        service(
+            "api",
+            "api",
+            &format!("bindings.OTHER = {{ service = \"other\" }}\n{extra}")
+        ),
+        service("other", "other", "")
+    )
+}
+
+/// Sends `count` requests at once and returns their statuses.
+async fn burst(s: &Server, path: &str, count: usize) -> Vec<u16> {
+    let c = client();
+    let requests = (0..count).map(|_| {
+        let request = c.get(s.path(path));
+        async move { request.send().await.unwrap().status().as_u16() }
+    });
+    futures_util::future::join_all(requests).await
+}
+
+async fn instances(s: &Server, service: &str) -> usize {
+    let url = format!("{}/__runtime/metrics", s.admin.as_ref().unwrap());
+    let metrics = client().get(url).send().await.unwrap();
+    let metrics = metrics.text().await.unwrap();
+    let prefix = format!("runtime_instances{{service=\"{service}\"}} ");
+    let line = metrics.lines().find_map(|l| l.strip_prefix(&prefix));
+    line.unwrap_or_else(|| panic!("{metrics}")).parse().unwrap()
+}
+
+async fn wait_for_instances(s: &Server, service: &str, wanted: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let now = instances(s, service).await;
+        if now == wanted {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{service}: {now} instances, not {wanted}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The highest instance count seen while `work` runs.
+async fn peak<T>(s: &Server, work: impl std::future::Future<Output = T>) -> (usize, T) {
+    tokio::pin!(work);
+    let mut highest = 0;
+    loop {
+        tokio::select! {
+            result = &mut work => return (highest, result),
+            () = tokio::time::sleep(Duration::from_millis(20)) => {
+                highest = highest.max(instances(s, "api").await);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn grows_to_the_maximum_then_returns_to_the_minimum() {
+    let s = Server::start(&config(SCALING));
+    assert_eq!(instances(&s, "api").await, 1);
+    // Several cycles: nothing is lost while instances come and go.
+    for _ in 0..3 {
+        let (highest, statuses) = peak(&s, burst(&s, "/sleep/300", 16)).await;
+        assert_eq!(statuses, [200; 16]);
+        assert_eq!(highest, 4);
+        wait_for_instances(&s, "api", 1).await;
+        assert_eq!(burst(&s, "/sleep/1", 1).await, [200]);
+    }
+}
+
+#[tokio::test]
+async fn a_fixed_pool_never_changes() {
+    let s = Server::start(&config("instances = 2\nscale_down_after_ms = 1000"));
+    let (highest, statuses) = peak(&s, burst(&s, "/sleep/300", 8)).await;
+    assert_eq!((highest, statuses), (2, vec![200; 8]));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(instances(&s, "api").await, 2);
+}
+
+/// Light steady traffic reaches every instance in turn; the surplus must still
+/// be retired, down to what the traffic needs.
+#[tokio::test]
+async fn shrinks_under_light_traffic() {
+    let s = Server::start(&config(SCALING));
+    burst(&s, "/sleep/300", 16).await;
+    assert_eq!(instances(&s, "api").await, 4);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while instances(&s, "api").await > 1 {
+        assert!(Instant::now() < deadline, "never shrank");
+        assert_eq!(burst(&s, "/sleep/1", 1).await, [200]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Two requests at a time keep two instances, not one and not four.
+#[tokio::test]
+async fn keeps_what_the_load_needs() {
+    let s = Server::start(&config(SCALING));
+    burst(&s, "/sleep/300", 16).await;
+    let until = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < until {
+        assert_eq!(burst(&s, "/sleep/200", 2).await, [200; 2]);
+    }
+    let kept = instances(&s, "api").await;
+    assert!((2..=3).contains(&kept), "{kept}");
+}
+
+#[tokio::test]
+async fn recycling_in_a_grown_pool_keeps_the_count() {
+    let s = Server::start(&config(&format!("{SCALING}\ntimeout_ms = 1500")));
+    let (slow, quick) = tokio::join!(burst(&s, "/sleep/5000", 3), burst(&s, "/sleep/100", 8));
+    assert_eq!(slow, [504; 3]);
+    assert_eq!(quick, [200; 8]);
+    assert!(instances(&s, "api").await <= 4);
+    wait_for_instances(&s, "api", 1).await;
+    assert_eq!(burst(&s, "/sleep/100", 8).await, [200; 8]);
+}
+
+/// The target of a service binding grows from an instance thread.
+#[tokio::test]
+async fn a_called_service_grows() {
+    let both = |name: &str, extra: &str| service(name, "api", &format!("{SCALING}\n{extra}"));
+    let s = Server::start(&format!(
+        "{}[admin]\nlisten = \"127.0.0.1:0\"\n{}{}",
+        socket("front"),
+        both("front", "bindings.OTHER = { service = \"back\" }"),
+        both("back", "")
+    ));
+    assert_eq!(burst(&s, "/service/sleep/300", 12).await, [200; 12]);
+    assert!(instances(&s, "back").await > 1);
+    wait_for_instances(&s, "back", 1).await;
+}
+
+/// Instance threads of the service `api`, from their names.
+#[cfg(target_os = "linux")]
+fn instance_threads(s: &Server) -> usize {
+    std::fs::read_dir(format!("/proc/{}/task", s.pid()))
+        .unwrap()
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+        .filter(|name| name.starts_with("api-"))
+        .count()
+}
+
+#[tokio::test]
+async fn reload_and_shutdown_while_grown() {
+    // The bundle is built before the server needs it.
+    bundle("api");
+    let mut s = Server::start(&config("max_instances = 4\nscale_down_after_ms = 60000"));
+    for _ in 0..3 {
+        assert_eq!(burst(&s, "/sleep/100", 8).await, [200; 8]);
+        assert_eq!(instances(&s, "api").await, 4);
+        s.signal("HUP");
+        wait_for_instances(&s, "api", 1).await;
+        // The replaced pool's threads end, though none was due to retire.
+        #[cfg(target_os = "linux")]
+        {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while instance_threads(&s) != 1 {
+                assert!(
+                    Instant::now() < deadline,
+                    "{} threads",
+                    instance_threads(&s)
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+    burst(&s, "/sleep/100", 8).await;
+    s.signal("TERM");
+    assert!(s.wait_exit(Duration::from_secs(15)).success());
+}

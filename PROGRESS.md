@@ -24,6 +24,7 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 | Binding `files` (ajout hors spec, demandé le 2026-12-04) | Testé | `e2e/files.rs` |
 | Config TOML, routage hôte puis chemin | Testé | dont l'exemple exact de la spec |
 | Pool d'instances, file d'attente, 503 | Testé | |
+| Instances qui montent et descendent avec la charge (ajout hors spec, 2026-12-05) | Testé | `e2e/scaling.rs` |
 | Limite mémoire, recyclage, isolation entre services | Testé | dont saturation du tas autour des API natives |
 | `ctx.waitUntil()` | Testé | |
 | `serve`, `serve --watch`, `check`, `compile`, `run` | Testé | `e2e/lifecycle.rs` |

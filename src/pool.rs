@@ -1,4 +1,6 @@
 //! A service's instances: one thread per QuickJS runtime, one shared queue.
+//! With `max_instances`, instances are added while requests wait and retired
+//! once unneeded.
 
 use crate::{
     alloc::HeapStats,
@@ -12,13 +14,15 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
-        Arc, RwLock,
+        Arc, Mutex, MutexGuard, RwLock, Weak,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
 const THREAD_STACK: usize = 4 * 1024 * 1024;
+/// Pause after an extra instance failed to load.
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Metrics {
@@ -39,11 +43,38 @@ pub struct Pool {
     pub name: String,
     pub max_body: usize,
     pub metrics: Metrics,
-    pub heaps: Vec<Arc<HeapStats>>,
-    /// One permit per instance plus one per queue place.
+    scale: Mutex<Scale>,
+    min: usize,
+    max: usize,
+    quiet: Duration,
+    /// One permit per possible instance plus one per queue place.
     slots: Arc<Semaphore>,
     capacity: usize,
     jobs: async_channel::Sender<Job>,
+    /// Handed to each instance.
+    queue: async_channel::Receiver<Job>,
+    blueprint: Arc<Blueprint>,
+}
+
+struct Scale {
+    /// One entry per possible instance, with its heap while it exists.
+    heaps: Vec<Option<Arc<HeapStats>>>,
+    /// When every instance was last needed.
+    last_full: Instant,
+    retry_at: Instant,
+}
+
+impl Scale {
+    fn live(&self) -> usize {
+        self.heaps.iter().flatten().count()
+    }
+
+    fn add(&mut self) -> Option<(usize, Arc<HeapStats>)> {
+        let index = self.heaps.iter().position(Option::is_none)?;
+        let heap = Arc::<HeapStats>::default();
+        self.heaps[index] = Some(heap.clone());
+        Some((index, heap))
+    }
 }
 
 /// Everything needed to (re)build one engine.
@@ -113,7 +144,7 @@ pub fn grants(
 }
 
 impl Pool {
-    /// Spawns the instances and waits for every one to load the bundle.
+    /// Spawns the minimum instances and waits for each to load the bundle.
     pub async fn start(
         service: &config::Service,
         grants: Arc<Grants>,
@@ -126,41 +157,33 @@ impl Pool {
             memory_limit: service.memory_limit_mb << 20,
             timeout: Duration::from_millis(service.timeout_ms),
         });
-        let capacity = service.instances + service.queue_capacity;
+        let min = service.instances;
+        let max = service.max_instances.unwrap_or(min);
+        let capacity = max + service.queue_capacity;
         let pool = Arc::new(Self {
             name: service.name.clone(),
             max_body: service.max_body_mb << 20,
             metrics: Metrics::default(),
-            heaps: (0..service.instances).map(|_| Arc::default()).collect(),
+            scale: Mutex::new(Scale {
+                heaps: vec![None; max],
+                last_full: Instant::now(),
+                retry_at: Instant::now(),
+            }),
+            min,
+            max,
+            quiet: Duration::from_millis(service.scale_down_after_ms),
             slots: Arc::new(Semaphore::new(capacity)),
             capacity,
             jobs,
+            queue,
+            blueprint,
         });
         // Instances load side by side.
         let mut loading = Vec::new();
-        for (index, heap) in pool.heaps.iter().cloned().enumerate() {
+        for _ in 0..min {
             let (ready, loaded) = oneshot::channel();
-            let blueprint = blueprint.clone();
-            let queue = queue.clone();
-            // A weak handle: holding the pool would keep its queue open forever.
-            let owner = Arc::downgrade(&pool);
-            let name = format!("{}-{index}", service.name);
-            std::thread::Builder::new()
-                .name(name.clone())
-                .stack_size(THREAD_STACK)
-                .spawn(move || {
-                    let runtime = match tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    {
-                        Ok(runtime) => runtime,
-                        Err(e) => {
-                            let _ = ready.send(Err(e.into()));
-                            return;
-                        }
-                    };
-                    runtime.block_on(worker(blueprint, queue, heap, owner, ready, name));
-                })?;
+            let (index, heap) = pool.scale().add().context("no free instance")?;
+            pool.spawn(index, heap, Some(ready))?;
             loading.push(loaded);
         }
         for loaded in loading {
@@ -172,8 +195,113 @@ impl Pool {
         Ok(pool)
     }
 
+    fn scale(&self) -> MutexGuard<'_, Scale> {
+        self.scale.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Requests admitted: queued, running, or holding up a recycle.
+    fn in_flight(&self) -> usize {
+        self.capacity - self.slots.available_permits()
+    }
+
+    /// `ready` reports the load; without it, a failure frees the place.
+    fn spawn(
+        self: &Arc<Self>,
+        index: usize,
+        heap: Arc<HeapStats>,
+        ready: Option<oneshot::Sender<Result<()>>>,
+    ) -> Result<()> {
+        let worker = Worker {
+            blueprint: self.blueprint.clone(),
+            queue: self.queue.clone(),
+            heap,
+            // A weak handle: holding the pool would keep its queue open forever.
+            owner: Arc::downgrade(self),
+            name: format!("{}-{index}", self.name),
+            index,
+            // A fixed pool never wakes up to retire.
+            quiet: (self.max > self.min).then_some(self.quiet),
+        };
+        std::thread::Builder::new()
+            .name(worker.name.clone())
+            .stack_size(THREAD_STACK)
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(e) => return worker.failed(ready, e.into()),
+                };
+                runtime.block_on(worker.run(ready));
+            })?;
+        Ok(())
+    }
+
+    /// Adds an instance when there are more requests than instances.
+    fn grow(self: &Arc<Self>) {
+        if self.max == self.min {
+            return;
+        }
+        let added = {
+            let mut scale = self.scale();
+            // Read under the lock, against a concurrent retirement.
+            let demand = self.in_flight();
+            let live = scale.live();
+            if demand >= live {
+                scale.last_full = Instant::now();
+            }
+            if demand > live && Instant::now() >= scale.retry_at {
+                scale.add()
+            } else {
+                None
+            }
+        };
+        if let Some((index, heap)) = added {
+            if let Err(e) = self.spawn(index, heap, None) {
+                eprintln!("[{}] cannot add an instance: {e:#}", self.name);
+                self.release(index);
+            }
+        }
+    }
+
+    /// Gives back the place of an instance that could not load.
+    fn release(&self, index: usize) {
+        let mut scale = self.scale();
+        scale.heaps[index] = None;
+        scale.retry_at = Instant::now() + RETRY_AFTER_FAILURE;
+    }
+
+    /// Notes, as a request finishes, that every instance was still needed:
+    /// the quiet period starts once that stops, not at the last arrival.
+    fn note_demand(&self) {
+        if self.max == self.min {
+            return;
+        }
+        let mut scale = self.scale();
+        if self.in_flight() >= scale.live() {
+            scale.last_full = Instant::now();
+        }
+    }
+
+    /// Whether instance `index` should stop: more than the minimum exist and
+    /// not all of them have been needed for a while. One per quiet period.
+    fn retire(&self, index: usize) -> bool {
+        let mut scale = self.scale();
+        let live = scale.live();
+        let unneeded = live > self.min
+            && self.jobs.is_empty()
+            && self.in_flight() < live
+            && scale.last_full.elapsed() >= self.quiet;
+        if unneeded {
+            scale.heaps[index] = None;
+            scale.last_full = Instant::now();
+        }
+        unneeded
+    }
+
     /// Queues a request; `503` when the queue is full.
-    pub async fn call(&self, request: HttpRequest) -> HttpResponse {
+    pub async fn call(self: &Arc<Self>, request: HttpRequest) -> HttpResponse {
         let Ok(slot) = self.slots.clone().try_acquire_owned() else {
             tokio::spawn(net::drain(request.into_body()));
             self.metrics.rejected.fetch_add(1, Relaxed);
@@ -194,6 +322,7 @@ impl Pool {
         if self.jobs.send(job).await.is_err() {
             return plain(503, "Service Unavailable");
         }
+        self.grow();
         response
             .await
             .unwrap_or_else(|_| plain(500, "Internal Server Error"))
@@ -204,6 +333,15 @@ impl Pool {
         self.jobs.len()
     }
 
+    /// The heap of every existing instance, by instance number.
+    pub fn heaps(&self) -> Vec<(usize, Arc<HeapStats>)> {
+        let scale = self.scale();
+        let heaps = scale.heaps.iter().enumerate();
+        heaps
+            .filter_map(|(index, heap)| Some((index, heap.clone()?)))
+            .collect()
+    }
+
     /// Resolves once nothing is queued or running, `waitUntil` work included.
     pub async fn idle(&self) {
         let all = u32::try_from(self.capacity).unwrap_or(u32::MAX);
@@ -211,71 +349,118 @@ impl Pool {
     }
 }
 
-async fn worker(
+/// One instance thread.
+struct Worker {
     blueprint: Arc<Blueprint>,
     queue: async_channel::Receiver<Job>,
     heap: Arc<HeapStats>,
-    owner: std::sync::Weak<Pool>,
-    ready: oneshot::Sender<Result<()>>,
+    owner: Weak<Pool>,
     name: String,
-) {
-    let mut engine = match blueprint.build(heap.clone()).await {
-        Ok(engine) => {
-            let _ = ready.send(Ok(()));
-            Some(engine)
-        }
-        Err(e) => {
-            let _ = ready.send(Err(e));
-            return;
-        }
-    };
-    while let Ok(job) = queue.recv().await {
-        // The client gave up while the request was queued.
-        if job.reply.is_closed() {
-            continue;
-        }
-        let pool = owner.upgrade();
-        let metrics = pool.as_ref().map(|p| &p.metrics);
-        if engine.is_none() {
-            match blueprint.build(heap.clone()).await {
-                Ok(built) => engine = Some(built),
-                Err(e) => {
-                    eprintln!("[{name}] cannot recreate runtime: {e:#}");
-                    let _ = job.reply.send(plain(500, "Internal Server Error"));
-                    continue;
+    index: usize,
+    quiet: Option<Duration>,
+}
+
+impl Worker {
+    fn failed(&self, ready: Option<oneshot::Sender<Result<()>>>, error: anyhow::Error) {
+        match ready {
+            Some(ready) => drop(ready.send(Err(error))),
+            None => {
+                eprintln!("[{}] cannot add an instance: {error:#}", self.name);
+                if let Some(pool) = self.owner.upgrade() {
+                    pool.release(self.index);
                 }
             }
         }
-        let Some(current) = engine.as_mut() else {
-            continue;
+    }
+
+    fn retire(&self) -> bool {
+        self.quiet.is_some()
+            && self
+                .owner
+                .upgrade()
+                .is_some_and(|pool| pool.retire(self.index))
+    }
+
+    /// The next request; `None` once the pool is gone or this instance retires.
+    async fn next(&self) -> Option<Job> {
+        let Some(quiet) = self.quiet else {
+            return self.queue.recv().await.ok();
         };
-        if let Some(m) = metrics {
-            m.active.fetch_add(1, Relaxed);
+        loop {
+            // Dropping a pending `recv` takes nothing from the queue.
+            match tokio::time::timeout(quiet, self.queue.recv()).await {
+                Ok(job) => return job.ok(),
+                Err(_) if self.retire() => return None,
+                Err(_) => {}
+            }
         }
-        if let Err(e) = current.handle(job.request, job.reply).await {
-            eprintln!("[{name}] request failed: {e:#}");
+    }
+
+    async fn run(self, ready: Option<oneshot::Sender<Result<()>>>) {
+        let mut engine = match self.blueprint.build(self.heap.clone()).await {
+            Ok(engine) => Some(engine),
+            Err(e) => return self.failed(ready, e),
+        };
+        if let Some(ready) = ready {
+            let _ = ready.send(Ok(()));
+        }
+        let name = &self.name;
+        while let Some(job) = self.next().await {
+            // The client gave up while the request was queued.
+            if job.reply.is_closed() {
+                continue;
+            }
+            let pool = self.owner.upgrade();
+            let metrics = pool.as_ref().map(|p| &p.metrics);
+            if engine.is_none() {
+                match self.blueprint.build(self.heap.clone()).await {
+                    Ok(built) => engine = Some(built),
+                    Err(e) => {
+                        eprintln!("[{name}] cannot recreate runtime: {e:#}");
+                        let _ = job.reply.send(plain(500, "Internal Server Error"));
+                        continue;
+                    }
+                }
+            }
+            let Some(current) = engine.as_mut() else {
+                continue;
+            };
             if let Some(m) = metrics {
-                m.errors.fetch_add(1, Relaxed);
+                m.active.fetch_add(1, Relaxed);
             }
-        }
-        let discard = current.unhealthy();
-        if let Some(m) = metrics {
-            m.active.fetch_sub(1, Relaxed);
-        }
-        if discard {
-            eprintln!("[{name}] runtime discarded and recreated");
+            if let Err(e) = current.handle(job.request, job.reply).await {
+                eprintln!("[{name}] request failed: {e:#}");
+                if let Some(m) = metrics {
+                    m.errors.fetch_add(1, Relaxed);
+                }
+            }
+            let discard = current.unhealthy();
             if let Some(m) = metrics {
-                m.recycles.fetch_add(1, Relaxed);
+                m.active.fetch_sub(1, Relaxed);
             }
-            // Drop first so both heaps never coexist.
-            engine = None;
-            match blueprint.build(heap.clone()).await {
-                Ok(built) => engine = Some(built),
-                Err(e) => eprintln!("[{name}] cannot recreate runtime: {e:#}"),
+            if discard {
+                eprintln!("[{name}] runtime discarded and recreated");
+                if let Some(m) = metrics {
+                    m.recycles.fetch_add(1, Relaxed);
+                }
+                // Drop first so both heaps never coexist.
+                engine = None;
+                match self.blueprint.build(self.heap.clone()).await {
+                    Ok(built) => engine = Some(built),
+                    Err(e) => eprintln!("[{name}] cannot recreate runtime: {e:#}"),
+                }
+            }
+            if let Some(pool) = &pool {
+                pool.note_demand();
+            }
+            // Released only now, so a recycle counts against capacity.
+            drop(job._slot);
+            // Checked after work too: under light steady traffic no instance
+            // stays idle long enough to time out.
+            if self.retire() {
+                break;
             }
         }
-        // Released only now, so a recycle counts against capacity.
-        drop(job._slot);
     }
 }
 

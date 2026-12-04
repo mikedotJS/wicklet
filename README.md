@@ -95,6 +95,8 @@ routes = [                         # host routes win, then the longest path
 name = "api"
 entry = "dist/api.js"
 instances = 1                      # QuickJS runtimes, one request at a time each
+max_instances = 8                  # grow up to this while requests wait (default: fixed)
+scale_down_after_ms = 60000        # retire one extra instance per quiet period
 memory_limit_mb = 16               # heap limit per runtime
 queue_capacity = 64                # waiting requests beyond the instances, then 503
 timeout_ms = 30000                 # whole request: handler, streaming, waitUntil
@@ -154,6 +156,13 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
 ## Behaviour to know
 
 - One request at a time per runtime. Throughput scales with `instances`.
+- With `max_instances`, an instance is added whenever there are more requests
+  than instances; requests wait in the queue while it loads. Once not all of
+  them have been needed for `scale_down_after_ms`, one is retired per such
+  period, never below `instances`. Module state differs between instances and
+  is lost with them: keep it in a database. Plan memory for the worst case,
+  `max_instances × memory_limit_mb` per service plus the runtimes themselves.
+- The queue holds `queue_capacity` requests beyond `max_instances`.
 - A runtime is discarded and rebuilt after an uncaught error, a timeout or
   hitting its memory limit, even if the app caught the error. Module state is
   lost then.

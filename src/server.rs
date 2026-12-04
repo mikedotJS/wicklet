@@ -2,7 +2,7 @@
 
 use crate::{
     config::{self, Config},
-    engine::{plain, HttpResponse, Script},
+    engine::{closing, plain, HttpResponse, Script},
     host::{files, net},
     metrics,
     pool::{self, Pool, Registry},
@@ -223,7 +223,7 @@ async fn handle(request: Request<Incoming>, address: SocketAddr, shared: Shared)
         match tokio::time::timeout(BODY_GRACE, read).await {
             Ok(Ok(body)) => net::paced(body, BODY_GRACE),
             Ok(Err(e)) if e.to_string().contains("length limit exceeded") => {
-                return plain(413, "Payload Too Large")
+                return closing(plain(413, "Payload Too Large"))
             }
             Ok(Err(_)) => return plain(400, "Bad Request"),
             Err(_) => return plain(408, "Request Timeout"),

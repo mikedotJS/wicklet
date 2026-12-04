@@ -147,6 +147,36 @@ async fn routing_headers_and_bodies() {
     assert_eq!(r["keys"], json!(["GREETING", "OTHER", "PASSWORDS"]));
 }
 
+/// A body cut off at the limit cannot be drained, so the connection will
+/// close: the response must say so, or the client reuses it. Whether hyper
+/// noticed on its own was a race, hence the repetitions.
+#[tokio::test]
+async fn a_cut_off_upload_announces_the_closing_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let s = api();
+    let address = s.url.trim_start_matches("http://");
+    for _ in 0..20 {
+        let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (mut read, mut write) = stream.into_split();
+        let upload = tokio::spawn(async move {
+            let head = "POST /binary HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n";
+            let _ = write.write_all(head.as_bytes()).await;
+            let chunk = [b"10000\r\n".to_vec(), vec![0; 1 << 16], b"\r\n".to_vec()].concat();
+            for _ in 0..24 {
+                if write.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+            write
+        });
+        let mut response = vec![0; 4096];
+        let n = read.read(&mut response).await.unwrap();
+        let head = String::from_utf8_lossy(&response[..n]).to_lowercase();
+        assert!(head.contains("connection: close"), "{head}");
+        drop(upload.await);
+    }
+}
+
 #[tokio::test]
 async fn body_limit_and_malformed_requests() {
     let s = api();

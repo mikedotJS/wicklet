@@ -111,8 +111,20 @@ fn binding_descriptors<'js>(ctx: &Ctx<'js>, grants: &Grants) -> rquickjs::Result
     Ok(object)
 }
 
+/// A body cut off at the limit cannot be drained, so the connection closes
+/// after this response. Saying so keeps clients from reusing it.
+pub fn closing(mut response: HttpResponse) -> HttpResponse {
+    let close = hyper::header::HeaderValue::from_static("close");
+    response
+        .headers_mut()
+        .insert(hyper::header::CONNECTION, close);
+    response
+}
+
 #[derive(Default)]
 struct Responder {
+    /// Set once reading the request body has hit its size limit.
+    cut_off: Rc<Cell<bool>>,
     /// Set once the deadline has interrupted this request.
     interrupted: Arc<AtomicBool>,
     request_body: Option<(SharedBody, tokio::runtime::Handle)>,
@@ -158,6 +170,11 @@ impl Responder {
                 eprintln!("invalid response: {e:#}");
                 plain(500, "Internal Server Error")
             });
+            let response = if self.cut_off.get() {
+                closing(response)
+            } else {
+                response
+            };
             let _ = reply.send(response);
         }
     }
@@ -348,12 +365,13 @@ impl Engine {
         request: HttpRequest,
         reply: oneshot::Sender<HttpResponse>,
     ) -> Result<()> {
+        let too_large = Rc::new(Cell::new(false));
         let responder = Rc::new(RefCell::new(Responder {
+            cut_off: too_large.clone(),
             reply: Some(reply),
             interrupted: self.interrupted.clone(),
             ..Responder::default()
         }));
-        let too_large = Rc::new(Cell::new(false));
         let (parts, body) = request.into_parts();
         let url = parts.uri.to_string();
         let method = parts.method.to_string();

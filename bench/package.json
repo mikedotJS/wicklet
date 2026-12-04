@@ -1,0 +1,17 @@
+{
+  "name": "bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/runtime.ts src/node.ts src/bun.ts src/deno.ts --bundle --format=esm --platform=neutral --main-fields=module,main --target=es2023 --outdir=dist --external:node:* --external:bun:* --log-level=warning",
+    "bench": "npm run build && node run.mjs",
+    "soak": "npm run build && node soak.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "hono": "4.13.23"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

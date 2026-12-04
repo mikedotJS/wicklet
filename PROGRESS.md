@@ -19,7 +19,7 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 | SQLite embarqué, `query`/`batch`, WAL, base non partagée | Testé | `e2e/bindings.rs` |
 | Drizzle `sqlite-proxy` (CRUD, `get`, `batch`, `transaction`) | Testé | idem |
 | Argon2id (`hash`/`verify`, paramètres configurables) | Testé | `e2e/http.rs` |
-| `fetch` sortant : allowlist, délai, taille maximale, redirections | Testé | amont local ; HTTPS réel **non testé** |
+| `fetch` sortant : allowlist, délai, taille maximale, redirections | Testé | amont local ; HTTPS réel vérifié à la main le 2026-12-04 (example.com, macOS et Linux musl statique), sans test automatisé |
 | Service bindings en mémoire | Testé | |
 | Config TOML, routage hôte puis chemin | Testé | dont l'exemple exact de la spec |
 | Pool d'instances, file d'attente, 503 | Testé | |
@@ -36,7 +36,8 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 | M2 : tests de middlewares Hono + 10 min sous charge sans fuite | Testé | 358 tests officiels ; soak dans BENCHMARKS.md |
 | M3 : inscription/connexion, migrations, CRUD | Testé | `example/`, `e2e/example.rs` |
 | M4 : trois services, un runtime tué n'affecte pas les autres | Testé | `example/`, `e2e/resilience.rs` |
-| Objectifs RAM, +RAM/service, taille, démarrage | Testé | tous atteints sur macOS arm64, voir BENCHMARKS.md |
+| Objectifs au repos : RAM, +RAM/service, taille, démarrage | Testé | atteints (9,1 Mo, +1,3 Mo, 5,5 Mo, 9 ms, macOS arm64) |
+| RAM < 10 Mo après 10 min de charge (mesure de la spec) | **Non atteint** | 11,9 Mo après, 12,9 Mo pendant (1 service, 1 instance). Essayés sans effet mesurable : un seul thread d'E/S, tampons HTTP de 16 Kio, GC plus précoce. Mémoire stable, pas de fuite |
 | Comparaison Node / Bun / Deno | Testé | BENCHMARKS.md |
 | CI GitHub Actions | Non testé | étapes jouées localement ; jamais exécutée sur GitHub (aucun dépôt distant) |
 | Binaires de release publiés par la CI | Non testé | idem |
@@ -86,6 +87,8 @@ Problèmes non résolus : aucun bloquant. Le test « client qui ne lit jamais »
 ## Prochaines actions
 
 1. Créer le dépôt GitHub et faire passer la CI (décision du propriétaire).
-2. Profiler le chemin d'une requête (passages entre threads, construction des
+2. Mesurer RAM et débit sur Linux (cible de déploiement) ; ramener la RAM sous
+   charge sous 10 Mo (profiler l'allocateur).
+3. Profiler le chemin d'une requête (passages entre threads, construction des
    `Headers`).
-3. Suivre les sorties stables des crates LLRT et retirer les versions épinglées.
+4. Suivre les sorties stables des crates LLRT et retirer les versions épinglées.

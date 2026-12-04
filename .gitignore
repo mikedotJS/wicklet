@@ -4,3 +4,4 @@
 **/data/
 .DS_Store
 bench/results/*-*.json
+bench/results/*.toml

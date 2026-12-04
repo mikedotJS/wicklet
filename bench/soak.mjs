@@ -1,10 +1,12 @@
-// The spec's M2 leak check: sustained load (default 10 minutes) while sampling
-// RSS and the JS heap.
+// Sustained load (default 10 minutes) while sampling RSS and the JS heap: the
+// spec's M2 leak check (4 instances), and its "RSS after a 10-minute run"
+// measurement with `SOAK_INSTANCES=1`.
 import { writeFileSync } from 'node:fs'
 import { ADMIN, oha, PORT, results, rssMiB, sleep, start, stop, targets } from './lib.mjs'
 
 const minutes = Number(process.env.SOAK_MINUTES ?? 10)
-const { child } = await start(targets['hono-runtime (4 instances)']())
+const instances = Number(process.env.SOAK_INSTANCES ?? 4)
+const { child } = await start(targets[instances === 1 ? 'hono-runtime (1 instance)' : 'hono-runtime (4 instances)']())
 const samples = []
 async function sample(second) {
   const metrics = await (await fetch(`http://127.0.0.1:${ADMIN}/__runtime/metrics`)).text()
@@ -23,5 +25,5 @@ clearInterval(timer)
 await sleep(5000)
 await sample(minutes * 60 + 5)
 await stop(child)
-writeFileSync(`${results}/soak.json`, JSON.stringify({ minutes, samples, statusCodes: reports.map((r) => r.statusCodeDistribution) }, null, 1))
+writeFileSync(`${results}/${instances === 1 ? 'soak1' : 'soak'}.json`, JSON.stringify({ minutes, samples, statusCodes: reports.map((r) => r.statusCodeDistribution) }, null, 1))
 await import('./report.mjs')

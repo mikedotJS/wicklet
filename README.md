@@ -10,7 +10,8 @@ other's bindings, not from a hostile bundle.
 
 ## Build
 
-Needs stable Rust (1.92+) and a C compiler. Node is only needed to bundle apps
+Needs a recent stable Rust (tested with 1.99 and 1.100; no minimum version has
+been established) and a C compiler. Node is only needed to bundle apps
 and run the tests, never to run the binary.
 
 ```sh
@@ -141,9 +142,7 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
 - Timers started by a request are cancelled once its response and `waitUntil`
   work are done.
 - A long stream (SSE) holds its instance and is cut at `timeout_ms`. A client
-  reading a streamed response slowly holds it too; one that stops reading is
-  disconnected once writes have stalled for 10 s (under a minute in practice,
-  since the kernel keeps absorbing a little).
+  reading a streamed response slowly holds it too.
 - Uploads must keep up: 10 s for the first 64 KiB, then at least 16 KiB/s on
   average.
 - Database queries you do not `await` still run before the instance takes its
@@ -154,6 +153,11 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
 ## Security limits
 
 - Bundles and configuration must be trusted.
+- The write timeout only catches a client that **stops** reading: it fires after
+  10 s without any write progress (observed to take up to 45 s on macOS loopback,
+  apparently as socket buffers grow). A client reading a trickle is never cut
+  off and keeps its response in memory and a connection slot; put a reverse
+  proxy that buffers responses in front.
 - `fetch_allow` matches host names, on any port, and applies to every redirect.
   It does not pin DNS answers: an allowed name that resolves to a private
   address is reached.

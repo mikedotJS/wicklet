@@ -5,12 +5,18 @@ import { results, root } from './lib.mjs'
 const data = JSON.parse(readFileSync(`${results}/summary.json`))
 const soak = existsSync(`${results}/soak.json`) ? JSON.parse(readFileSync(`${results}/soak.json`)) : null
 const f = (n, digits = 1) => n.toFixed(digits)
+const optional = (name) => (existsSync(`${results}/${name}.json`) ? JSON.parse(readFileSync(`${results}/${name}.json`)) : null)
+const soak1 = optional('soak1')
+const recreate = optional('recreate')
 const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map((_, i) => (i ? '---:' : '---')).join('|')}|`, ...rows.map((r) => `| ${r.join(' | ')} |`)].join('\n')
 const names = Object.keys(data.runtimes)
 const mine = data.runtimes['hono-runtime (1 instance)']
 const perService = (data.services.at(-1).idleMiB - data.services[0].idleMiB) / (data.services.at(-1).count - 1)
 const mb = (mib) => (mib * 2 ** 20) / 1e6
 const verdict = (ok) => (ok ? 'met' : '**not met**')
+// The spec measures RSS after startup and after a 10-minute run.
+const afterRun = soak1 && mb(soak1.samples.at(-1).rssMiB)
+const duringRun = soak1 && mb(Math.max(...soak1.samples.slice(0, -1).map((s) => s.rssMiB)))
 
 const out = `# Benchmarks
 
@@ -29,6 +35,10 @@ Reproduce: \`cargo build --release && (cd bench && npm ci && npm run bench && np
 
 ${table(['Metric', 'Target', 'Measured (1 service, 1 instance)', 'Verdict'], [
   ['Idle RSS', '< 10 MB', `${f(mb(mine.idleMiB))} MB`, verdict(mb(mine.idleMiB) < 10)],
+  ...(soak1 ? [
+    [`RSS after a ${soak1.minutes}-min oha run (5 s after it ends)`, '< 10 MB', `${f(afterRun)} MB`, verdict(afterRun < 10)],
+    ['RSS while that load runs (highest sample)', '< 10 MB', `${f(duringRun)} MB`, verdict(duringRun < 10)],
+  ] : []),
   ['Extra RSS per added service', '< 5 MB', `${f(mb(perService))} MB`, verdict(mb(perService) < 5)],
   ['Binary size, stripped', '< 10 MB', `${f(mb(data.sizes['hono-runtime']))} MB`, verdict(mb(data.sizes['hono-runtime']) < 10)],
   ['Cold start to first response', '< 20 ms', `${f(mine.coldMs)} ms`, verdict(mine.coldMs < 20)],
@@ -56,6 +66,8 @@ ${table(['Services', 'Idle RSS MiB', 'Cold start ms'], data.services.map((r) => 
 ## Cost of more instances (1 service)
 
 ${table(['Instances', 'Idle RSS MiB', 'Cold start ms'], data.instances.map((r) => [r.count, f(r.idleMiB), f(r.coldMs)]))}
+
+Each added instance: ${f((data.instances.at(-1).idleMiB - data.instances[0].idleMiB) / (data.instances.at(-1).count - 1), 2)} MiB of idle RSS.${recreate ? ` Replacing a discarded runtime (bundle of ${f(recreate.bundleKiB, 0)} KiB): ${f(recreate.medianMs)} ms median, ${f(recreate.maxMs)} ms max over ${recreate.runs} runs, measured as the latency of the next request.` : ''}
 ${soak ? `
 ## Soak: ${soak.minutes} minutes under load (4 instances)
 
@@ -63,6 +75,13 @@ First half \`GET /\`, second half SQLite reads. Status codes: ${soak.statusCodes
 
 ${table(['Second', 'RSS MiB', 'JS heap MiB (all instances)', 'Requests', 'Errors', 'Recycles'],
   soak.samples.map((s) => [s.second, f(s.rssMiB), f(s.heapMiB), s.requests, s.errors, s.recycles]))}
+` : ''}
+${soak1 ? `## Soak: ${soak1.minutes} minutes, 1 service, 1 instance
+
+Status codes: ${soak1.statusCodes.map((c) => JSON.stringify(c)).join(' then ')}.
+
+${table(['Second', 'RSS MiB', 'JS heap MiB', 'Requests', 'Errors', 'Recycles'],
+  soak1.samples.map((s) => [s.second, f(s.rssMiB), f(s.heapMiB), s.requests, s.errors, s.recycles]))}
 ` : ''}
 ## Limits of these figures
 

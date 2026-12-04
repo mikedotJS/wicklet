@@ -16,6 +16,8 @@ Reproduce: `cargo build --release && (cd bench && npm ci && npm run bench && npm
 | Metric | Target | Measured (1 service, 1 instance) | Verdict |
 |---|---:|---:|---:|
 | Idle RSS | < 10 MB | 9.1 MB | met |
+| RSS after a 10-min oha run (5 s after it ends) | < 10 MB | 11.9 MB | **not met** |
+| RSS while that load runs (highest sample) | < 10 MB | 12.9 MB | **not met** |
 | Extra RSS per added service | < 5 MB | 1.3 MB | met |
 | Binary size, stripped | < 10 MB | 5.5 MB | met |
 | Cold start to first response | < 20 ms | 9.1 ms | met |
@@ -92,6 +94,8 @@ Non-200 includes requests oha cut off when the run ended.
 | 8 | 16.6 | 21.3 |
 | 16 | 25.0 | 31.3 |
 
+Each added instance: 1.08 MiB of idle RSS. Replacing a discarded runtime (bundle of 60 KiB): 8.1 ms median, 29.2 ms max over 30 runs, measured as the latency of the next request.
+
 ## Soak: 10 minutes under load (4 instances)
 
 First half `GET /`, second half SQLite reads. Status codes: {"200":10618945} then {"200":3820961}.
@@ -120,6 +124,35 @@ First half `GET /`, second half SQLite reads. Status codes: {"200":10618945} the
 | 570 | 16.3 | 3.9 | 14124942 | 0 | 0 |
 | 600 | 16.2 | 3.6 | 14433377 | 0 | 0 |
 | 605 | 8.2 | 3.6 | 14440005 | 0 | 0 |
+
+## Soak: 10 minutes, 1 service, 1 instance
+
+Status codes: {"200":2083342} then {"200":2259838}.
+
+| Second | RSS MiB | JS heap MiB | Requests | Errors | Recycles |
+|---|---:|---:|---:|---:|---:|
+| 0 | 9.4 | 0.8 | 1 | 0 | 0 |
+| 30 | 11.6 | 0.9 | 151112 | 0 | 0 |
+| 60 | 11.2 | 0.9 | 287400 | 0 | 0 |
+| 90 | 11.9 | 0.8 | 392217 | 0 | 0 |
+| 120 | 11.9 | 0.8 | 526952 | 0 | 0 |
+| 150 | 12.3 | 0.9 | 660727 | 0 | 0 |
+| 180 | 12.1 | 1.0 | 772610 | 0 | 0 |
+| 210 | 12.3 | 0.8 | 903081 | 0 | 0 |
+| 240 | 12.3 | 1.0 | 1160438 | 0 | 0 |
+| 270 | 11.4 | 0.9 | 1608319 | 0 | 0 |
+| 300 | 11.8 | 0.9 | 2083393 | 0 | 0 |
+| 330 | 11.9 | 1.1 | 2272266 | 0 | 0 |
+| 360 | 12.0 | 0.9 | 2502967 | 0 | 0 |
+| 390 | 12.0 | 0.8 | 2739686 | 0 | 0 |
+| 420 | 11.9 | 0.8 | 2978940 | 0 | 0 |
+| 450 | 11.9 | 1.0 | 3198222 | 0 | 0 |
+| 480 | 11.7 | 0.8 | 3420508 | 0 | 0 |
+| 510 | 11.7 | 0.9 | 3637735 | 0 | 0 |
+| 540 | 11.5 | 0.9 | 3865724 | 0 | 0 |
+| 570 | 11.5 | 0.9 | 4107011 | 0 | 0 |
+| 600 | 11.5 | 1.0 | 4340053 | 0 | 0 |
+| 605 | 11.3 | 0.8 | 4343281 | 0 | 0 |
 
 ## Limits of these figures
 

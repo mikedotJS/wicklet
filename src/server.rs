@@ -113,12 +113,16 @@ pub async fn build_pools(
             .with_context(|| format!("no bundle for service `{}`", service.name))?;
         prepared.push((service, grants, script.clone()));
     }
-    let mut pools = HashMap::new();
-    for (service, grants, script) in prepared {
-        let pool = Pool::start(service, grants, script).await?;
-        pools.insert(service.name.clone(), pool);
-    }
-    Ok(pools)
+    let starting = prepared
+        .into_iter()
+        .map(|(service, grants, script)| async move {
+            let pool = Pool::start(service, grants, script).await?;
+            anyhow::Ok((service.name.clone(), pool))
+        });
+    Ok(futures_util::future::try_join_all(starting)
+        .await?
+        .into_iter()
+        .collect())
 }
 
 type Routes = Arc<RwLock<HashMap<SocketAddr, Arc<Vec<config::Route>>>>>;

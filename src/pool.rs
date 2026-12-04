@@ -143,6 +143,8 @@ impl Pool {
             capacity,
             jobs,
         });
+        // Instances load side by side.
+        let mut loading = Vec::new();
         for (index, heap) in pool.heaps.iter().cloned().enumerate() {
             let (ready, loaded) = oneshot::channel();
             let blueprint = blueprint.clone();
@@ -166,6 +168,9 @@ impl Pool {
                     };
                     runtime.block_on(worker(blueprint, queue, heap, owner, ready, name));
                 })?;
+            loading.push(loaded);
+        }
+        for loaded in loading {
             loaded
                 .await
                 .context("instance thread died while loading")?

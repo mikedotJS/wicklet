@@ -24,13 +24,14 @@ use std::{
     rc::Rc,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-        Arc, LazyLock, OnceLock,
+        Arc, LazyLock,
     },
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
 
-const RUNTIME_JS: &str = include_str!("js/runtime.js");
+/// `src/js/runtime.js`, compiled by `build.rs`.
+const RUNTIME_BYTECODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/runtime.qjsc"));
 const MAX_JS_STACK: usize = 512 * 1024;
 
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -73,16 +74,6 @@ pub async fn compile_bytecode(name: &str, source: &str) -> Result<Vec<u8>> {
             .map_err(|e| anyhow!("{e}"))
     })
     .await
-}
-
-/// The runtime layer is the same for every engine: compile it once.
-async fn runtime_bytecode() -> Result<&'static [u8]> {
-    static CACHE: OnceLock<Vec<u8>> = OnceLock::new();
-    if let Some(bytes) = CACHE.get() {
-        return Ok(bytes);
-    }
-    let bytes = compile_bytecode("runtime.js", RUNTIME_JS).await?;
-    Ok(CACHE.get_or_init(|| bytes))
 }
 
 fn install_globals(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
@@ -255,7 +246,6 @@ impl Engine {
         heap: Arc<HeapStats>,
         serve: bool,
     ) -> Result<Self> {
-        let runtime_code = runtime_bytecode().await?;
         let runtime =
             AsyncRuntime::new_with_alloc(LimitedAllocator::new(memory_limit, heap.clone()))
                 .context("cannot create the JS runtime (memory limit too low?)")?;
@@ -294,8 +284,8 @@ impl Engine {
                     install_globals(&ctx).catch(&ctx).map_err(|e| anyhow!("{e}"))?;
                     let caught = |e: rquickjs::CaughtError<'_>| anyhow!("{e}");
 
-                    // SAFETY: produced by this binary in `runtime_bytecode`.
-                    let layer = unsafe { Module::load(ctx.clone(), runtime_code) }.catch(&ctx).map_err(caught)?;
+                    // SAFETY: produced by `build.rs` with this same QuickJS.
+                    let layer = unsafe { Module::load(ctx.clone(), RUNTIME_BYTECODE) }.catch(&ctx).map_err(caught)?;
                     let (_, done) = layer.eval().catch(&ctx).map_err(caught)?;
                     done.finish::<()>().catch(&ctx).map_err(caught)?;
 

@@ -40,6 +40,8 @@ struct Job {
     request: HttpRequest,
     reply: oneshot::Sender<HttpResponse>,
     _slot: OwnedSemaphorePermit,
+    /// Dropped when an instance takes the job, which ends the caller's wait.
+    taken: Option<oneshot::Sender<()>>,
 }
 
 pub struct Pool {
@@ -366,32 +368,29 @@ impl Pool {
             return response;
         };
         self.metrics.requests.fetch_add(1, Relaxed);
-        let (reply, mut response) = oneshot::channel();
+        let (reply, response) = oneshot::channel();
+        // Only a pool that can grow needs to know how long requests wait.
+        let (taken, waiting) = (self.max > self.min).then(oneshot::channel).unzip();
         let job = Job {
             request,
             reply,
             _slot: slot,
+            taken,
         };
         if self.jobs.send(job).await.is_err() {
             return plain(503, "Service Unavailable");
         }
         self.unanswered.fetch_add(1, Relaxed);
         let _unanswered = Unanswered(&self.unanswered);
-        let answer = if self.max == self.min {
-            response.await
-        } else {
-            self.note_demand();
-            let answer = match tokio::time::timeout(PATIENCE, &mut response).await {
-                Ok(answer) => answer,
-                Err(_) => {
-                    self.grow();
-                    response.await
-                }
-            };
-            // Demand lasted until now.
-            self.note_demand();
-            answer
-        };
+        self.note_demand();
+        if let Some(waiting) = waiting {
+            if tokio::time::timeout(PATIENCE, waiting).await.is_err() {
+                self.grow();
+            }
+        }
+        let answer = response.await;
+        // Demand lasted until now.
+        self.note_demand();
         answer.unwrap_or_else(|_| plain(500, "Internal Server Error"))
     }
 
@@ -492,6 +491,7 @@ impl Worker {
                 Err(Stop::Retired) => return true,
                 Err(Stop::Closed) => return false,
             };
+            drop(job.taken);
             // The client gave up while the request was queued.
             if job.reply.is_closed() {
                 continue;

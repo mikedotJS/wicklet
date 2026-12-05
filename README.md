@@ -156,8 +156,10 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
 ## Behaviour to know
 
 - One request at a time per runtime. Throughput scales with `instances`.
-- With `max_instances`, an instance is added whenever there are more requests
-  than instances; requests wait in the queue while it loads. Once not all of
+- With `max_instances`, an instance is added once a request has waited 10 ms
+  or the queue has not emptied for 10 ms; requests wait in the queue while it
+  loads. A hiccup can add an instance that was not needed, kept for one quiet
+  period. Once not all of
   them have been needed for `scale_down_after_ms`, one is retired per such
   period, never below `instances`. Module state differs between instances and
   is lost with them: keep it in a database. Plan memory for the worst case,

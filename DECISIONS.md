@@ -59,7 +59,9 @@ implementation departs from it.
 - **Instances can scale** (2026-12-05, asked by the owner; the spec has a fixed
   count). `instances` is the floor, `max_instances` the ceiling; no scale to
   zero, which would trade the cold start on every first request for ~1 MB.
-  Growth follows admitted requests, retirement the time since all instances
+  Growth follows actual waiting (a request queued for 10 ms, or a queue that
+  has not emptied for 10 ms; counting admitted requests over-provisioned, since
+  an answered one still holds its place for a moment), retirement the time since all instances
   were last needed: per-instance idle time would never fire, since the shared
   queue gives every instance some work. A failed load frees its place and is
   retried after 5 s. An instance still loading cannot justify retiring a warm

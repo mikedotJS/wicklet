@@ -247,3 +247,21 @@ async fn a_failed_load_leaves_the_minimum_serving() {
         .expect("no instance left to answer");
     assert_eq!(r.status(), 200);
 }
+
+/// Many quick requests: none waits long by itself, but the queue never empties.
+#[tokio::test]
+async fn sustained_quick_requests_grow_the_pool() {
+    let s = Server::start(&config(SCALING));
+    let until = Instant::now() + Duration::from_secs(3);
+    let one_client = || async {
+        let c = client();
+        while Instant::now() < until {
+            let r = c.get(s.path("/")).send().await.unwrap();
+            assert_eq!(r.status(), 200);
+            r.bytes().await.unwrap();
+        }
+    };
+    let load = futures_util::future::join_all((0..24).map(|_| one_client()));
+    let (highest, _) = peak(&s, load).await;
+    assert_eq!(highest, 4);
+}

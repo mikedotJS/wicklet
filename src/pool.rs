@@ -21,8 +21,8 @@ use std::{
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
 const THREAD_STACK: usize = 4 * 1024 * 1024;
-/// How long a request waits before an instance is added for it: about what
-/// loading one takes.
+/// An instance is added once a request has waited this long, or the queue has
+/// not emptied for this long: about what loading one takes.
 const PATIENCE: Duration = Duration::from_millis(10);
 /// Pause after an extra instance failed to load.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
@@ -78,6 +78,8 @@ struct Scale {
     places: Vec<Option<Instance>>,
     /// When every instance was last needed.
     last_full: Instant,
+    /// When the queue was last seen empty.
+    drained: Instant,
     retry_at: Instant,
 }
 
@@ -218,6 +220,7 @@ impl Pool {
             scale: Mutex::new(Scale {
                 places: (0..max).map(|_| None).collect(),
                 last_full: Instant::now(),
+                drained: Instant::now(),
                 retry_at: Instant::now(),
             }),
             min,
@@ -313,6 +316,17 @@ impl Pool {
         }
     }
 
+    fn note_drained(&self) {
+        if self.jobs.is_empty() {
+            self.scale().drained = Instant::now();
+        }
+    }
+
+    /// Requests quicker than `PATIENCE` can still pile up without end.
+    fn backlogged(&self) -> bool {
+        !self.jobs.is_empty() && self.scale().drained.elapsed() >= PATIENCE
+    }
+
     /// Restarts the quiet period while every instance has a request to answer.
     fn note_demand(&self) {
         if self.max == self.min {
@@ -377,6 +391,9 @@ impl Pool {
             _slot: slot,
             taken,
         };
+        if self.max > self.min {
+            self.note_drained();
+        }
         if self.jobs.send(job).await.is_err() {
             return plain(503, "Service Unavailable");
         }
@@ -384,7 +401,7 @@ impl Pool {
         let _unanswered = Unanswered(&self.unanswered);
         self.note_demand();
         if let Some(waiting) = waiting {
-            if tokio::time::timeout(PATIENCE, waiting).await.is_err() {
+            if self.backlogged() || tokio::time::timeout(PATIENCE, waiting).await.is_err() {
                 self.grow();
             }
         }
@@ -491,6 +508,11 @@ impl Worker {
                 Err(Stop::Retired) => return true,
                 Err(Stop::Closed) => return false,
             };
+            if job.taken.is_some() {
+                if let Some(pool) = self.owner.upgrade() {
+                    pool.note_drained();
+                }
+            }
             drop(job.taken);
             // The client gave up while the request was queued.
             if job.reply.is_closed() {

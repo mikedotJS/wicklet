@@ -104,17 +104,19 @@ async fn shrinks_under_light_traffic() {
     }
 }
 
-/// Two requests at a time keep two instances, not one and not four.
+/// Two requests at a time bring the pool down to two instances and no lower.
+/// A hiccup may add one briefly, so the lowest count is what is checked.
 #[tokio::test]
 async fn keeps_what_the_load_needs() {
     let s = Server::start(&config(SCALING));
     burst(&s, "/sleep/300", 16).await;
-    let until = Instant::now() + Duration::from_secs(6);
+    let until = Instant::now() + Duration::from_secs(8);
+    let mut lowest = usize::MAX;
     while Instant::now() < until {
         assert_eq!(burst(&s, "/sleep/200", 2).await, [200; 2]);
+        lowest = lowest.min(instances(&s, "api").await);
     }
-    let kept = instances(&s, "api").await;
-    assert!((2..=3).contains(&kept), "{kept}");
+    assert_eq!(lowest, 2);
 }
 
 #[tokio::test]

@@ -106,7 +106,8 @@ async fn shrinks_under_light_traffic() {
 
 /// Two clients, each sending its next request as soon as the last is answered,
 /// bring the pool down to two instances and keep it there. A hiccup may add one
-/// briefly, hence "most of the time".
+/// for a quiet period, a fifth of the window, hence "most of the time". Growing
+/// on held places instead left two instances 3 to 47 % of the time.
 #[tokio::test]
 async fn keeps_what_the_load_needs() {
     let s = Server::start(&config(SCALING));

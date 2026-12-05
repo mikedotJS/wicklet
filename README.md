@@ -164,10 +164,17 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
   period, never below `instances`. Module state differs between instances and
   is lost with them: keep it in a database. Plan memory for the worst case,
   `max_instances × memory_limit_mb` per service plus the runtimes themselves.
-  **Memory is not fully returned after a spike**: retired instances are gone,
-  but the system allocator keeps part of what they used (measured, 1 → 8 → 1
-  with a small app: Linux musl 4 MiB idle, 23 at peak, 18 after; macOS 8, 28,
-  usually 26). It is reused by the next spike and does not keep growing.
+  **Memory is mostly not returned after a spike**: retired instances' threads
+  are gone but their memory largely stays in the process, probably the system
+  allocator's doing. Measured with a small app, 1 → 8 → 1 instances (MiB):
+
+  | | idle | peak | after the spike | fixed 1 | fixed 8 |
+  |---|---:|---:|---:|---:|---:|
+  | Linux musl aarch64 | 6 | 25 | 19–21 | 8 | 25 |
+  | macOS arm64 | 8 | 29 | usually 26–29 | 12 | 26 |
+
+  "Fixed" is after the same load. It does not keep growing over repeated spikes.
+  On macOS, scaling saves little memory once there has been a spike.
 - The queue holds `queue_capacity` requests beyond `max_instances`.
 - A runtime is discarded and rebuilt after an uncaught error, a timeout or
   hitting its memory limit, even if the app caught the error. Module state is

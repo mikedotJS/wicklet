@@ -46,8 +46,9 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 
 ## Non couvert
 
-- **Mémoire après un pic** : les instances retirées sont bien détruites (threads
-  disparus), mais l'allocateur ne rend qu'une partie de la mémoire. Piste non
+- **Mémoire après un pic** : les threads des instances retirées disparaissent,
+  mais la mémoire reste en grande partie dans le processus (allocateur, cause
+  probable non prouvée ; chiffres dans README). Piste non
   essayée : autre allocateur (mimalloc avec purge) en mesurant la RAM au repos.
 
 - Les réponses 400, 408 et la coupure d'un envoi trop lent ferment aussi la
@@ -112,15 +113,22 @@ Coût de `files` sur le HTTP (mesure ponctuelle, script non conservé) : binaire
 1,003 ; RAM au repos identique (8,3 Mio) ; binaire +0,1 Mo (macOS), +0,1 Mo
 (musl).
 
-Instances automatiques (2026-12-05) : 6 + 56 tests verts (macOS debug et release,
-Linux x86_64 et aarch64 musl ; tests de montée en charge répétés 40 fois sur
-aarch64 sans échec). Relecture indépendante : service pouvant se retrouver sans
-instance après un chargement raté, et une instance de trop très brièvement ;
-corrigés (le premier avec un test). Mesures (`bench/scaling.mjs`, Mac chargé,
-8 clients attendant 50 ms) : 1 instance fixe 20 req/s, p50 421 ms ; 1 à 8
-150 req/s, p50 53 ms, p99 66 ms, 8 instances prêtes en 13 ms. Débit à
-configuration fixe inchangé (`bench/compare.mjs`, médianes après/avant 0,98 à
-1,00, bruit important).
+Instances automatiques (2026-12-05), version finale : 6 + 57 tests verts (macOS,
+Linux x86_64 et aarch64 musl ; macOS release avant et après le dernier réglage),
+tests de montée en charge répétés 40 fois sur aarch64 sans échec, 358 tests Hono
+verts. Relecture indépendante : service pouvant rester sans instance après un
+chargement raté, et une instance de trop très brièvement ; corrigés. Les mesures
+ont ensuite révélé deux défauts du déclencheur, corrigés : instances superflues
+avec deux clients réguliers (53 à 97 % du temps, désormais 0 à 2 %), puis aucune
+montée avec beaucoup de requêtes rapides (17 600 req/s contre 48 300).
+La relecture indépendante est antérieure à ces deux corrections.
+
+Mesures (Mac, `bench/scaling.mjs`, 8 clients attendant 50 ms) : 1 instance fixe
+20 req/s, p50 426 ms ; 8 fixes 141 ; 1 à 8 139 req/s, p50 56 ms, p99 108 ms,
+8 instances lancées en 15 ms. Requêtes rapides (`bench/pools.mjs`, 50 clients) :
+4 fixes 48 000 req/s, 1 à 4 54 900. Configurations à nombre fixe, avant/après
+(`bench/compare.mjs`, machine calme) : rapports médians 1,00 à 1,02. Mémoire
+après un pic : voir README.
 
 Problèmes non résolus : aucun bloquant. Le test « client qui ne lit jamais » dure
 45 s, car le noyau relance le délai d'écriture en agrandissant son tampon.

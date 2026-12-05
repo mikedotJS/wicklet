@@ -104,19 +104,41 @@ async fn shrinks_under_light_traffic() {
     }
 }
 
-/// Two requests at a time bring the pool down to two instances and no lower.
-/// A hiccup may add one briefly, so the lowest count is what is checked.
+/// Two clients, each sending its next request as soon as the last is answered,
+/// bring the pool down to two instances and keep it there. A hiccup may add one
+/// briefly, hence "most of the time".
 #[tokio::test]
 async fn keeps_what_the_load_needs() {
     let s = Server::start(&config(SCALING));
     burst(&s, "/sleep/300", 16).await;
-    let until = Instant::now() + Duration::from_secs(8);
-    let mut lowest = usize::MAX;
-    while Instant::now() < until {
-        assert_eq!(burst(&s, "/sleep/200", 2).await, [200; 2]);
-        lowest = lowest.min(instances(&s, "api").await);
-    }
-    assert_eq!(lowest, 2);
+    let began = Instant::now();
+    let until = began + Duration::from_secs(10);
+    let one_client = || async {
+        let c = client();
+        while Instant::now() < until {
+            let r = c.get(s.path("/sleep/1")).send().await.unwrap();
+            assert_eq!(r.text().await.unwrap(), "slept");
+        }
+    };
+    let sampler = async {
+        let mut counts = Vec::new();
+        while Instant::now() < until {
+            // The first seconds are the way down from the burst.
+            if began.elapsed() > Duration::from_secs(5) {
+                counts.push(instances(&s, "api").await);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        counts
+    };
+    let (_, _, counts) = tokio::join!(one_client(), one_client(), sampler);
+    let two = counts.iter().filter(|n| **n == 2).count();
+    assert!(counts.iter().all(|n| *n >= 2), "{counts:?}");
+    assert!(
+        two * 10 >= counts.len() * 8,
+        "{two}/{} at two",
+        counts.len()
+    );
 }
 
 #[tokio::test]

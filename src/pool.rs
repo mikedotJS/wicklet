@@ -21,6 +21,9 @@ use std::{
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
 const THREAD_STACK: usize = 4 * 1024 * 1024;
+/// How long a request waits before an instance is added for it: about what
+/// loading one takes.
+const PATIENCE: Duration = Duration::from_millis(10);
 /// Pause after an extra instance failed to load.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
 
@@ -54,6 +57,18 @@ pub struct Pool {
     /// Handed to each instance.
     queue: async_channel::Receiver<Job>,
     blueprint: Arc<Blueprint>,
+    /// Requests not yet answered. Unlike `slots`, it does not count the ones
+    /// whose instance is only finishing up.
+    unanswered: AtomicUsize,
+}
+
+/// Counts a request as unanswered until dropped, cancellation included.
+struct Unanswered<'a>(&'a AtomicUsize);
+
+impl Drop for Unanswered<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
 }
 
 struct Scale {
@@ -82,6 +97,11 @@ impl Scale {
     fn live(&self) -> usize {
         let instances = self.places.iter().flatten();
         instances.filter(|i| i.state != State::Leaving).count()
+    }
+
+    fn loading(&self) -> usize {
+        let instances = self.places.iter().flatten();
+        instances.filter(|i| i.state == State::Loading).count()
     }
 
     fn ready(&self) -> usize {
@@ -206,6 +226,7 @@ impl Pool {
             jobs,
             queue,
             blueprint,
+            unanswered: AtomicUsize::new(0),
         });
         // Instances load side by side.
         let mut loading = Vec::new();
@@ -226,11 +247,6 @@ impl Pool {
 
     fn scale(&self) -> MutexGuard<'_, Scale> {
         self.scale.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Requests admitted: queued, running, or holding up a recycle.
-    fn in_flight(&self) -> usize {
-        self.capacity - self.slots.available_permits()
     }
 
     /// `ready` reports the load; without it, a failure frees the place.
@@ -272,20 +288,16 @@ impl Pool {
         Ok(())
     }
 
-    /// Adds an instance when there are more requests than instances.
+    /// Adds an instance if more requests are queued than instances are about
+    /// to take them.
     fn grow(self: &Arc<Self>) {
-        if self.max == self.min {
-            return;
-        }
         let added = {
             let mut scale = self.scale();
-            // Read under the lock, against a concurrent retirement.
-            let demand = self.in_flight();
-            let live = scale.live();
-            if demand >= live {
-                scale.last_full = Instant::now();
+            if self.jobs.len() <= scale.loading() {
+                return;
             }
-            if demand > live && Instant::now() >= scale.retry_at {
+            scale.last_full = Instant::now();
+            if Instant::now() >= scale.retry_at {
                 scale.add()
             } else {
                 None
@@ -296,6 +308,17 @@ impl Pool {
                 eprintln!("[{}] cannot add an instance: {e:#}", self.name);
                 self.release(index);
             }
+        }
+    }
+
+    /// Restarts the quiet period while every instance has a request to answer.
+    fn note_demand(&self) {
+        if self.max == self.min {
+            return;
+        }
+        let mut scale = self.scale();
+        if self.unanswered.load(Relaxed) >= scale.live() {
+            scale.last_full = Instant::now();
         }
     }
 
@@ -313,18 +336,6 @@ impl Pool {
         self.grow();
     }
 
-    /// Notes, as a request finishes, that every instance was still needed:
-    /// the quiet period starts once that stops, not at the last arrival.
-    fn note_demand(&self) {
-        if self.max == self.min {
-            return;
-        }
-        let mut scale = self.scale();
-        if self.in_flight() >= scale.live() {
-            scale.last_full = Instant::now();
-        }
-    }
-
     /// Whether instance `index` should stop: more than the minimum have loaded
     /// and not all instances have been needed for a while. One per quiet
     /// period. One still loading does not count: it may yet fail.
@@ -333,7 +344,7 @@ impl Pool {
         let live = scale.live();
         let unneeded = scale.ready() > self.min
             && self.jobs.is_empty()
-            && self.in_flight() < live
+            && self.unanswered.load(Relaxed) < live
             && scale.last_full.elapsed() >= self.quiet;
         if unneeded {
             scale.set(index, State::Leaving);
@@ -355,7 +366,7 @@ impl Pool {
             return response;
         };
         self.metrics.requests.fetch_add(1, Relaxed);
-        let (reply, response) = oneshot::channel();
+        let (reply, mut response) = oneshot::channel();
         let job = Job {
             request,
             reply,
@@ -364,10 +375,24 @@ impl Pool {
         if self.jobs.send(job).await.is_err() {
             return plain(503, "Service Unavailable");
         }
-        self.grow();
-        response
-            .await
-            .unwrap_or_else(|_| plain(500, "Internal Server Error"))
+        self.unanswered.fetch_add(1, Relaxed);
+        let _unanswered = Unanswered(&self.unanswered);
+        let answer = if self.max == self.min {
+            response.await
+        } else {
+            self.note_demand();
+            let answer = match tokio::time::timeout(PATIENCE, &mut response).await {
+                Ok(answer) => answer,
+                Err(_) => {
+                    self.grow();
+                    response.await
+                }
+            };
+            // Demand lasted until now.
+            self.note_demand();
+            answer
+        };
+        answer.unwrap_or_else(|_| plain(500, "Internal Server Error"))
     }
 
     /// Requests admitted but not yet being executed.
@@ -510,9 +535,6 @@ impl Worker {
                     Ok(built) => engine = Some(built),
                     Err(e) => eprintln!("[{name}] cannot recreate runtime: {e:#}"),
                 }
-            }
-            if let Some(pool) = &pool {
-                pool.note_demand();
             }
             // Released only now, so a recycle counts against capacity.
             drop(job._slot);

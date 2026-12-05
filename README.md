@@ -162,6 +162,10 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
   period, never below `instances`. Module state differs between instances and
   is lost with them: keep it in a database. Plan memory for the worst case,
   `max_instances × memory_limit_mb` per service plus the runtimes themselves.
+  **Memory is not fully returned after a spike**: retired instances are gone,
+  but the system allocator keeps part of what they used (measured, 1 → 8 → 1
+  with a small app: Linux musl 4 MiB idle, 23 at peak, 18 after; macOS 8, 28,
+  usually 26). It is reused by the next spike and does not keep growing.
 - The queue holds `queue_capacity` requests beyond `max_instances`.
 - A runtime is discarded and rebuilt after an uncaught error, a timeout or
   hitting its memory limit, even if the app caught the error. Module state is

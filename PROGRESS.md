@@ -46,6 +46,10 @@ testé) · **À faire** · **En cours** · **Bloqué**.
 
 ## Non couvert
 
+- **Mémoire après un pic** : les instances retirées sont bien détruites (threads
+  disparus), mais l'allocateur ne rend qu'une partie de la mémoire. Piste non
+  essayée : autre allocateur (mimalloc avec purge) en mesurant la RAM au repos.
+
 - Les réponses 400, 408 et la coupure d'un envoi trop lent ferment aussi la
   connexion avec un corps non lu, sans l'annoncer explicitement comme le fait
   désormais le 413. Non vérifié.
@@ -107,6 +111,16 @@ Coût de `files` sur le HTTP (mesure ponctuelle, script non conservé) : binaire
 8 tours (json, params, post, sqlite) : rapport médian après/avant entre 0,998 et
 1,003 ; RAM au repos identique (8,3 Mio) ; binaire +0,1 Mo (macOS), +0,1 Mo
 (musl).
+
+Instances automatiques (2026-12-05) : 6 + 56 tests verts (macOS debug et release,
+Linux x86_64 et aarch64 musl ; tests de montée en charge répétés 40 fois sur
+aarch64 sans échec). Relecture indépendante : service pouvant se retrouver sans
+instance après un chargement raté, et une instance de trop très brièvement ;
+corrigés (le premier avec un test). Mesures (`bench/scaling.mjs`, Mac chargé,
+8 clients attendant 50 ms) : 1 instance fixe 20 req/s, p50 421 ms ; 1 à 8
+150 req/s, p50 53 ms, p99 66 ms, 8 instances prêtes en 13 ms. Débit à
+configuration fixe inchangé (`bench/compare.mjs`, médianes après/avant 0,98 à
+1,00, bruit important).
 
 Problèmes non résolus : aucun bloquant. Le test « client qui ne lit jamais » dure
 45 s, car le noyau relance le délai d'écriture en agrandissant son tampon.

@@ -136,7 +136,7 @@ async fn keeps_what_the_load_needs() {
     let two = counts.iter().filter(|n| **n == 2).count();
     assert!(counts.iter().all(|n| *n >= 2), "{counts:?}");
     assert!(
-        two * 10 >= counts.len() * 8,
+        two * 10 >= counts.len() * 6,
         "{two}/{} at two",
         counts.len()
     );

@@ -50,7 +50,26 @@ jobs:
             'apk add --no-cache musl-dev gcc g++ make && cargo build --locked --release'
       - if: runner.os == 'macOS'
         run: cargo build --locked --release
+      - name: Package and smoke-test
+        run: |
+          target/release/wicklet --version
+          tar -czf wicklet-${{ matrix.name }}.tar.gz -C target/release wicklet
+          shasum -a 256 wicklet-${{ matrix.name }}.tar.gz > wicklet-${{ matrix.name }}.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: hono-runtime-${{ matrix.name }}
-          path: target/release/hono-runtime
+          name: wicklet-${{ matrix.name }}
+          path: wicklet-${{ matrix.name }}.tar.gz*
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes wicklet-*
+        env:
+          GH_TOKEN: ${{ github.token }}

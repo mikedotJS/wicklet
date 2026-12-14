@@ -1,12 +1,12 @@
 // Runs Hono's own middleware tests inside the runtime.
-//   npm test            (needs git and a built target/release/hono-runtime)
+//   npm test            (needs git and a built target/release/wicklet)
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { build } from 'esbuild'
 
 const root = new URL('../..', import.meta.url).pathname
 const here = new URL('.', import.meta.url).pathname
-const binary = process.env.HONO_RUNTIME ?? `${root}target/release/hono-runtime`
+const binary = process.env.HONO_RUNTIME ?? `${root}target/release/wicklet`
 const version = JSON.parse(readFileSync(`${here}../apps/package.json`)).dependencies.hono
 const sources = `${root}target/hono-${version}`
 const out = `${root}target/hono-suite`

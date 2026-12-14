@@ -74,6 +74,12 @@ implementation departs from it.
 - **Logs**: `console.*` goes where LLRT sends it (stdout / stderr), runtime
   messages to stderr.
 
+- **The command and the project are named Wicklet** (2026-12-14, owner asked for
+  a free name); the Cargo package keeps `hono-runtime`.
+- **`mimalloc` is the global allocator**: allocation was about 30 % of request
+  CPU. Measured on macOS only: 12-16 % less CPU per request with one instance.
+- **Releases** are built by CI on a `v*` tag; `install.sh` downloads them.
+
 ## Dependency risks
 
 - The LLRT crates are **betas** (`=0.8.1-beta`). `llrt_crypto` only compiles with

@@ -1,4 +1,4 @@
-# hono-runtime
+# Wicklet
 
 A single small binary that serves unmodified [Hono](https://hono.dev) apps with a
 few MB of RAM, on Rust, QuickJS-ng, Tokio and Hyper. Specification: [SPEC.md](SPEC.md).
@@ -15,7 +15,7 @@ been established) and a C compiler. Node is only needed to bundle apps
 and run the tests, never to run the binary.
 
 ```sh
-cargo build --release          # target/release/hono-runtime
+cargo install --locked --path .   # puts `wicklet` on your PATH
 ```
 
 Static Linux binaries (x86_64, aarch64) come from building inside Alpine:
@@ -33,8 +33,8 @@ a greeter. See [example/](example/).
 ```sh
 cd example && npm ci && npm run build
 export JWT_SECRET=$(openssl rand -hex 32) GREETING=Hello
-../target/release/hono-runtime run dist/migrate.js --config config.toml --service auth
-../target/release/hono-runtime serve config.toml
+wicklet run dist/migrate.js --config config.toml --service auth
+wicklet serve config.toml
 ```
 
 ```sh
@@ -224,6 +224,7 @@ Not provided: `node:*`, `require`, `process`, `Buffer`, `WebAssembly`,
 cargo test                       # unit + end-to-end against the real binary
 cargo test --release
 cargo build --release && (cd tests/hono-suite && npm ci && npm test)
+# the Go + chi baseline also needs a Go toolchain
 cargo build --release && (cd bench && npm ci && npm run bench && npm run soak)
 ```
 

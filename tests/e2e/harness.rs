@@ -10,7 +10,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_hono-runtime");
+pub const BIN: &str = env!("CARGO_BIN_EXE_wicklet");
 
 fn apps_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/apps")

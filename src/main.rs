@@ -12,11 +12,7 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Parser)]
-#[command(
-    name = "hono-runtime",
-    version,
-    about = "A small runtime for Hono apps"
-)]
+#[command(name = "wicklet", version, about = "A small runtime for Hono apps")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -102,6 +98,10 @@ async fn run_once(file: PathBuf, config: Option<PathBuf>, service: Option<String
     });
     task.await?
 }
+
+// QuickJS allocates through Rust's allocator: about 30 % of request CPU.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()

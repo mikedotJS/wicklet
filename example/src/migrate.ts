@@ -1,4 +1,4 @@
-// hono-runtime run dist/migrate.js --config config.toml --service auth
+// wicklet run dist/migrate.js --config config.toml --service auth
 // Drizzle's own migrator reads files with `node:fs`; esbuild embeds the SQL
 // instead, and each migration runs in one transaction through `batch`.
 import init from '../migrations/0001_init.sql'

@@ -1,8 +1,8 @@
 # Three isolated Hono services in one process.
 #   npm run build
 #   export JWT_SECRET=$(openssl rand -hex 32) GREETING=Hello
-#   hono-runtime run dist/migrate.js --config config.toml --service auth
-#   hono-runtime serve config.toml
+#   wicklet run dist/migrate.js --config config.toml --service auth
+#   wicklet serve config.toml
 
 [admin]
 listen = "127.0.0.1:9090"          # GET /__runtime/metrics

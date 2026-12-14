@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wicklet documentation</title><meta name="description" content="Install Wicklet, run a Hono app and configure services.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap">
+
+<link rel="stylesheet" href="style.css"></head><body>
+<a class="skip" href="#main">Skip to content</a>
+<header><div class="wrap"><a class="logo" href="index.html">wicklet</a>
+<nav aria-label="Main"><a href="index.html">Overview</a><a href="docs.html" aria-current="page">Docs</a></nav>
+<a class="btn" href="docs.html#start">Get started</a></div></header>
+<main id="main">
+<div class="wrap docs"><nav class="side" aria-label="Sections"><a href="#start">Quick start</a><a href="#commands">Commands</a><a href="#config">Configuration</a><a href="#bindings">Bindings</a><a href="#limits">Limits</a></nav>
+<article><h1>Documentation</h1><p class="lead">From a Hono app to a running server in four steps.</p>
+<h2 id="start">Quick start</h2>
+<h3>1. Install Wicklet</h3><p>There is no public download yet. From the project source folder, with a recent stable Rust and a C compiler:</p><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="bash"><code><span class="line"><span style="color:#953800">cargo</span><span style="color:#0A3069"> install</span><span style="color:#0550AE"> --locked</span><span style="color:#0550AE"> --path</span><span style="color:#0A3069"> .</span></span></code></pre></div><h3>2. Create an app</h3><p>Node is only needed to bundle.</p><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="bash"><code><span class="line"><span style="color:#953800">mkdir</span><span style="color:#0A3069"> hello</span><span style="color:#1F2328"> &#x26;&#x26; </span><span style="color:#0550AE">cd</span><span style="color:#0A3069"> hello</span><span style="color:#1F2328"> &#x26;&#x26; </span><span style="color:#953800">mkdir</span><span style="color:#0A3069"> src</span></span>
+<span class="line"><span style="color:#953800">npm</span><span style="color:#0A3069"> init</span><span style="color:#0550AE"> -y</span></span>
+<span class="line"><span style="color:#953800">npm</span><span style="color:#0A3069"> install</span><span style="color:#0A3069"> hono</span><span style="color:#0A3069"> esbuild</span></span></code></pre></div><p class="file">src/index.ts</p><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="typescript"><code><span class="line"><span style="color:#CF222E">import</span><span style="color:#1F2328"> { Hono } </span><span style="color:#CF222E">from</span><span style="color:#0A3069"> 'hono'</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#CF222E">const</span><span style="color:#0550AE"> app</span><span style="color:#CF222E"> =</span><span style="color:#CF222E"> new</span><span style="color:#8250DF"> Hono</span><span style="color:#1F2328">()</span></span>
+<span class="line"><span style="color:#1F2328">app.</span><span style="color:#8250DF">get</span><span style="color:#1F2328">(</span><span style="color:#0A3069">'/'</span><span style="color:#1F2328">, (</span><span style="color:#953800">c</span><span style="color:#1F2328">) </span><span style="color:#CF222E">=></span><span style="color:#1F2328"> c.</span><span style="color:#8250DF">json</span><span style="color:#1F2328">({ ok: </span><span style="color:#0550AE">true</span><span style="color:#1F2328"> }))</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#CF222E">export</span><span style="color:#CF222E"> default</span><span style="color:#1F2328"> app</span></span></code></pre></div><h3>3. Bundle and describe it</h3><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="bash"><code><span class="line"><span style="color:#953800">npx</span><span style="color:#0A3069"> esbuild</span><span style="color:#0A3069"> src/index.ts</span><span style="color:#0550AE"> --bundle</span><span style="color:#0550AE"> --format=esm</span><span style="color:#CF222E"> \</span></span>
+<span class="line"><span style="color:#0550AE">  --platform=neutral</span><span style="color:#0550AE"> --main-fields=module,main</span><span style="color:#CF222E"> \</span></span>
+<span class="line"><span style="color:#0550AE">  --target=es2023</span><span style="color:#0550AE"> --outfile=dist/api.js</span></span></code></pre></div><p class="file">config.toml</p><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="toml"><code><span class="line"><span style="color:#1F2328">[[</span><span style="color:#953800">socket</span><span style="color:#1F2328">]]</span></span>
+<span class="line"><span style="color:#1F2328">listen = </span><span style="color:#0A3069">"127.0.0.1:8080"</span></span>
+<span class="line"><span style="color:#1F2328">routes = [{ service = </span><span style="color:#0A3069">"api"</span><span style="color:#1F2328"> }]</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#1F2328">[[</span><span style="color:#953800">service</span><span style="color:#1F2328">]]</span></span>
+<span class="line"><span style="color:#1F2328">name = </span><span style="color:#0A3069">"api"</span></span>
+<span class="line"><span style="color:#1F2328">entry = </span><span style="color:#0A3069">"dist/api.js"</span></span></code></pre></div><h3>4. Serve it</h3><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="bash"><code><span class="line"><span style="color:#953800">wicklet</span><span style="color:#0A3069"> serve</span><span style="color:#0A3069"> config.toml</span></span></code></pre></div><p>In a second terminal:</p><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="bash"><code><span class="line"><span style="color:#953800">curl</span><span style="color:#0A3069"> http://127.0.0.1:8080/</span></span></code></pre></div><p>You should see <code>{"ok":true}</code>. Your app is running.</p>
+<h2 id="commands">Commands</h2><div class="table"><table><tr><th>Command</th><th>What it does</th></tr><tr><td><code>serve config.toml [--watch]</code></td><td>Starts every service. With --watch, reloads a service when its bundle changes.</td></tr><tr><td><code>check config.toml</code></td><td>Loads bundles and validates bindings, then exits.</td></tr><tr><td><code>compile config.toml -o server</code></td><td>Produces one executable with configuration and bundles inside.</td></tr><tr><td><code>run file.js</code></td><td>Runs a module once. Add <code>--config c.toml --service s</code> to give it that service’s bindings, for migrations.</td></tr></table></div>
+<h2 id="config">Configuration</h2><p>Paths are relative to the TOML file. Unknown keys are rejected.</p><div class="table"><table><tr><th>Key</th><th>Default</th><th>Meaning</th></tr><tr><td><code>instances</code></td><td>1</td><td>Runtimes kept ready, one request at a time each.</td></tr><tr><td><code>max_instances</code></td><td>fixed</td><td>Grow up to this while requests wait.</td></tr><tr><td><code>memory_limit_mb</code></td><td>16</td><td>Heap limit per runtime.</td></tr><tr><td><code>queue_capacity</code></td><td>64</td><td>Waiting requests before a 503.</td></tr><tr><td><code>timeout_ms</code></td><td>30000</td><td>Time allowed for a whole request.</td></tr><tr><td><code>max_body_mb</code></td><td>8</td><td>Largest request body.</td></tr><tr><td><code>fetch_allow</code></td><td>empty</td><td>Outbound hosts. Empty denies all.</td></tr></table></div>
+<h3>Complete example</h3><p class="file">config.toml</p><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="toml"><code><span class="line"><span style="color:#1F2328">[</span><span style="color:#953800">admin</span><span style="color:#1F2328">]                          </span><span style="color:#6E7781"># optional, keep it private</span></span>
+<span class="line"><span style="color:#1F2328">listen = </span><span style="color:#0A3069">"127.0.0.1:9090"</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#1F2328">[[</span><span style="color:#953800">socket</span><span style="color:#1F2328">]]</span></span>
+<span class="line"><span style="color:#1F2328">listen = </span><span style="color:#0A3069">"127.0.0.1:8080"</span></span>
+<span class="line"><span style="color:#1F2328">routes = [                       </span><span style="color:#6E7781"># host routes win, then longest path</span></span>
+<span class="line"><span style="color:#1F2328">  { host = </span><span style="color:#0A3069">"api.example.test"</span><span style="color:#1F2328">, service = </span><span style="color:#0A3069">"api"</span><span style="color:#1F2328"> },</span></span>
+<span class="line"><span style="color:#1F2328">  { path = </span><span style="color:#0A3069">"/auth/*"</span><span style="color:#1F2328">, service = </span><span style="color:#0A3069">"auth"</span><span style="color:#1F2328"> },</span></span>
+<span class="line"><span style="color:#1F2328">]</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#1F2328">[[</span><span style="color:#953800">service</span><span style="color:#1F2328">]]</span></span>
+<span class="line"><span style="color:#1F2328">name = </span><span style="color:#0A3069">"api"</span></span>
+<span class="line"><span style="color:#1F2328">entry = </span><span style="color:#0A3069">"dist/api.js"</span></span>
+<span class="line"><span style="color:#1F2328">instances = </span><span style="color:#0550AE">1</span></span>
+<span class="line"><span style="color:#1F2328">max_instances = </span><span style="color:#0550AE">8</span></span>
+<span class="line"><span style="color:#1F2328">scale_down_after_ms = </span><span style="color:#0550AE">60000</span><span style="color:#6E7781">      # retire one extra instance when quiet</span></span>
+<span class="line"><span style="color:#1F2328">fetch_allow = []                 </span><span style="color:#6E7781"># outbound hosts, empty denies all</span></span>
+<span class="line"><span style="color:#1F2328">fetch_timeout_ms = </span><span style="color:#0550AE">15000</span></span>
+<span class="line"><span style="color:#1F2328">fetch_max_response_mb = </span><span style="color:#0550AE">8</span></span>
+<span class="line"><span style="color:#1F2328">bindings.AUTH = { service = </span><span style="color:#0A3069">"auth"</span><span style="color:#1F2328"> }</span></span>
+<span class="line"><span style="color:#1F2328">bindings.API_KEY = { env = </span><span style="color:#0A3069">"API_KEY"</span><span style="color:#1F2328"> }</span></span>
+<span class="line"><span style="color:#1F2328">bindings.UPLOADS = { files = </span><span style="color:#0A3069">"data/uploads"</span><span style="color:#1F2328"> }</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#1F2328">[[</span><span style="color:#953800">service</span><span style="color:#1F2328">]]</span></span>
+<span class="line"><span style="color:#1F2328">name = </span><span style="color:#0A3069">"auth"</span></span>
+<span class="line"><span style="color:#1F2328">entry = </span><span style="color:#0A3069">"dist/auth.js"</span></span>
+<span class="line"><span style="color:#1F2328">bindings.DB = { sqlite = </span><span style="color:#0A3069">"data/auth.sqlite"</span><span style="color:#1F2328"> }</span></span>
+<span class="line"><span style="color:#1F2328">bindings.PASSWORDS = { argon2id = {} }</span></span></code></pre></div>
+<h2 id="bindings">Bindings</h2><p>Declared per service, read from <code>env</code>.</p><div class="table"><table><tr><th>Binding</th><th>Use</th></tr><tr><td><code>sqlite</code></td><td><code>env.DB.query(sql, params)</code></td></tr><tr><td><code>argon2id</code></td><td><code>env.PASSWORDS.hash(password)</code></td></tr><tr><td><code>service</code></td><td><code>env.AUTH.fetch(request)</code></td></tr><tr><td><code>env</code></td><td>An environment variable, as a string.</td></tr><tr><td><code>files</code></td><td><code>env.UPLOADS.put(key, value)</code></td></tr></table></div>
+<h2 id="limits">Limits</h2>
+<h3 id="unsupported">Not supported</h3><p><code>node:*</code> modules, <code>process</code>, <code>Buffer</code>, <code>require</code>, WebAssembly and <code>hono/compress</code>. An app or library that needs one of these will not run.</p>
+<h3>Trusted code only</h3><p>Services are isolated from each other's bindings, not from a hostile bundle.</p>
+<h3>HTTP/1.1 only</h3><p>Put Caddy or nginx in front for TLS and compression.</p>
+<h3>Memory after a spike</h3><p>Retired instances do not give most of their memory back. For each service, plan for <code>max_instances × memory_limit_mb</code>, plus the runtimes themselves.</p>
+</article></div></main>
+<footer><div class="wrap">Wicklet is a working name. Figures measured on an Apple M1 Pro, 4 December 2026.</div></footer>
+<script src="copy.js"></script></body></html>

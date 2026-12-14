@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wicklet: run Hono apps in a few MB of RAM</title><meta name="description" content="A small single binary that serves unmodified Hono apps.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap">
+
+<link rel="stylesheet" href="style.css"></head><body>
+<a class="skip" href="#main">Skip to content</a>
+<header><div class="wrap"><a class="logo" href="index.html">wicklet</a>
+<nav aria-label="Main"><a href="index.html" aria-current="page">Overview</a><a href="docs.html">Docs</a></nav>
+<a class="btn" href="docs.html#start">Get started</a></div></header>
+<main id="main">
+<section><div class="wrap split"><div class="stack">
+<h1>Your Hono app, idle in&nbsp;9&nbsp;MiB of memory.</h1>
+<p class="lead">Wicklet is a 5 MiB binary that serves Hono apps without code changes, within <a href="docs.html#unsupported">these limits</a>. Built for small servers that host several services.</p>
+<a class="btn" href="docs.html#start">Get started</a></div><div><p class="file">src/index.ts</p><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="typescript"><code><span class="line"><span style="color:#CF222E">import</span><span style="color:#1F2328"> { Hono } </span><span style="color:#CF222E">from</span><span style="color:#0A3069"> 'hono'</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#CF222E">const</span><span style="color:#0550AE"> app</span><span style="color:#CF222E"> =</span><span style="color:#CF222E"> new</span><span style="color:#8250DF"> Hono</span><span style="color:#1F2328">()</span></span>
+<span class="line"><span style="color:#1F2328">app.</span><span style="color:#8250DF">get</span><span style="color:#1F2328">(</span><span style="color:#0A3069">'/'</span><span style="color:#1F2328">, (</span><span style="color:#953800">c</span><span style="color:#1F2328">) </span><span style="color:#CF222E">=></span><span style="color:#1F2328"> c.</span><span style="color:#8250DF">json</span><span style="color:#1F2328">({ ok: </span><span style="color:#0550AE">true</span><span style="color:#1F2328"> }))</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#CF222E">export</span><span style="color:#CF222E"> default</span><span style="color:#1F2328"> app</span></span></code></pre></div><p class="file">Terminal, once bundled</p><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="bash"><code><span class="line"><span style="color:#953800">wicklet</span><span style="color:#0A3069"> serve</span><span style="color:#0A3069"> config.toml</span></span></code></pre></div></div></div></section>
+<section class="band"><div class="wrap"><h2>Less memory at rest</h2>
+<p class="lead">One service, idle, same routes on each runtime.</p>
+<ul class="bars"><li><span>Wicklet</span><span style="--w:15%" aria-hidden="true"></span><b>9 MiB</b></li><li><span>Bun</span><span style="--w:50%" aria-hidden="true"></span><b>30 MiB</b></li><li><span>Deno</span><span style="--w:59%" aria-hidden="true"></span><b>36 MiB</b></li><li><span>Node</span><span style="--w:100%" aria-hidden="true"></span><b>61 MiB</b></li></ul>
+<p class="muted">Memory is Wicklet's strength, throughput is not: on trivial routes, one instance serves about 3 to 7 times fewer requests than Node, Bun or Deno. Under load, its own memory rises to about 12 to 14 MiB.</p></div></section>
+<section><div class="wrap split"><div class="stack"><h2>Several services, one process</h2>
+<p class="lead">Describe sockets, routes and bindings in one TOML file. Each added service costs about 1.3 MiB at rest.</p>
+<a href="docs.html#config">Read the configuration reference</a></div><div class="block"><pre class="shiki github-light-default" tabindex="0" data-lang="toml"><code><span class="line"><span style="color:#1F2328">[[</span><span style="color:#953800">socket</span><span style="color:#1F2328">]]</span></span>
+<span class="line"><span style="color:#1F2328">listen = </span><span style="color:#0A3069">"127.0.0.1:8080"</span></span>
+<span class="line"><span style="color:#1F2328">routes = [</span></span>
+<span class="line"><span style="color:#1F2328">  { path = </span><span style="color:#0A3069">"/auth/*"</span><span style="color:#1F2328">, service = </span><span style="color:#0A3069">"auth"</span><span style="color:#1F2328"> },</span></span>
+<span class="line"><span style="color:#1F2328">  { service = </span><span style="color:#0A3069">"api"</span><span style="color:#1F2328"> },</span></span>
+<span class="line"><span style="color:#1F2328">]</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#1F2328">[[</span><span style="color:#953800">service</span><span style="color:#1F2328">]]</span></span>
+<span class="line"><span style="color:#1F2328">name = </span><span style="color:#0A3069">"api"</span></span>
+<span class="line"><span style="color:#1F2328">entry = </span><span style="color:#0A3069">"dist/api.js"</span></span>
+<span class="line"><span style="color:#1F2328">max_instances = </span><span style="color:#0550AE">8</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#1F2328">[[</span><span style="color:#953800">service</span><span style="color:#1F2328">]]</span></span>
+<span class="line"><span style="color:#1F2328">name = </span><span style="color:#0A3069">"auth"</span></span>
+<span class="line"><span style="color:#1F2328">entry = </span><span style="color:#0A3069">"dist/auth.js"</span></span>
+<span class="line"><span style="color:#1F2328">bindings.DB = { sqlite = </span><span style="color:#0A3069">"data/auth.sqlite"</span><span style="color:#1F2328"> }</span></span></code></pre></div></div></section>
+<section class="band"><div class="wrap"><h2>What comes in the binary</h2><div class="rows"><div><h3>SQLite built in</h3><p>Query and batch from your handler. Drizzle works through its sqlite-proxy driver.</p></div><div><h3>Password hashing</h3><p>Argon2id is a binding, so hashing does not run in JavaScript.</p></div><div><h3>Services that call each other</h3><p>One service calls another in memory, with no network hop.</p></div><div><h3>Scales with the load</h3><p>Instances are added while requests wait and retired when traffic calms down.</p></div><div><h3>Failures stay contained</h3><p>A crash, timeout or memory overrun rebuilds that runtime, and other services keep serving. A crash of the host process itself stops them all.</p></div><div><h3>Ships as one file</h3><p>Compile your configuration and bundles into a single executable.</p></div></div></div></section>
+<section><div class="wrap stack"><h2>Know the limit before you start</h2>
+<p class="lead">Wicklet is not a sandbox for untrusted code. Services cannot reach each other's bindings, but run only bundles you trust.</p>
+<a class="btn" href="docs.html#start">Get started</a></div></section></main>
+<footer><div class="wrap">Wicklet is a working name. Figures measured on an Apple M1 Pro, 4 December 2026.</div></footer>
+<script src="copy.js"></script></body></html>

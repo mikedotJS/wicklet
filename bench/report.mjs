@@ -30,6 +30,7 @@ Reproduce: \`cargo build --release && (cd bench && npm ci && npm run bench && np
 - Load: oha, ${data.concurrency} connections, ${data.rounds} rounds of ${data.seconds} s per scenario alternating between runtimes, median round; load generator on the same machine
 - Machine load average during the run: ${data.load.map((l) => f(l, 0)).join(', ')}. This is a desktop in use, not a dedicated box.
 - Node, Bun and Deno run one process with their built-in SQLite; Node needs \`@hono/node-server\`; "node + express" is the same routes on Express instead of Hono. hono-runtime runs one JS runtime per instance.
+- "go + chi" is the same routes compiled ahead of time, with the pure-Go SQLite driver (\`modernc.org/sqlite\`); it uses every core, and "(1 core)" is the same binary with \`GOMAXPROCS=1\`. Its executable size is that of the whole application.
 
 ## Targets (from the spec)
 

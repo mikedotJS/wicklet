@@ -18,10 +18,11 @@ const scenarios = {
   sqlite: [`${base}/db/2`],
 }
 const version = (command, flag = '--version') => execFileSync(command, [flag], { encoding: 'utf8' }).split('\n')[0]
+const goModule = (name) => execFileSync('go', ['-C', `${root}bench/go`, 'list', '-m', '-f', '{{.Version}}', name], { encoding: 'utf8' }).trim()
 const data = {
   date: new Date().toISOString(),
   machine: `${cpus()[0].model}, ${cpus().length} cores, ${Math.round(totalmem() / 2 ** 30)} GiB, Darwin ${release()}`,
-  versions: { 'hono-runtime': version(binary), node: version('node'), bun: version('bun'), deno: version('deno'), oha: version('oha') },
+  versions: { 'hono-runtime': version(binary), node: version('node'), bun: version('bun'), deno: version('deno'), go: version('go', 'version'), chi: `chi ${goModule('github.com/go-chi/chi/v5')}`, 'go sqlite': `modernc.org/sqlite ${goModule('modernc.org/sqlite')}`, oha: version('oha') },
   seconds,
   rounds: ROUNDS,
   // 1-minute load average at the start and after each round.
@@ -33,7 +34,7 @@ const data = {
   instances: [],
 }
 const which = (c) => execFileSync('which', [c], { encoding: 'utf8' }).trim()
-for (const [name, path] of Object.entries({ 'hono-runtime': binary, node: process.execPath, bun: which('bun'), deno: which('deno') })) {
+for (const [name, path] of Object.entries({ 'hono-runtime': binary, node: process.execPath, bun: which('bun'), deno: which('deno'), go: `${root}bench/dist/go-chi` })) {
   data.sizes[name] = statSync(execFileSync('realpath', [path], { encoding: 'utf8' }).trim()).size / 2 ** 20
 }
 

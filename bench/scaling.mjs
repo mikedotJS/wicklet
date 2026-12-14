@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 const root = new URL('..', import.meta.url).pathname
-const binary = process.argv[2] ?? `${root}target/release/hono-runtime`
+const binary = process.argv[2] ?? `${root}target/release/wicklet`
 const bundle = process.argv[3] ?? `${root}tests/apps/dist/api.js`
 const [PORT, ADMIN] = [18331, 18332]
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

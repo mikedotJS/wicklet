@@ -4,7 +4,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 
 export const root = new URL('..', import.meta.url).pathname
-export const binary = `${root}target/release/hono-runtime`
+export const binary = `${root}target/release/wicklet`
 export const results = `${root}bench/results`
 export const PORT = 18321
 export const ADMIN = 18322
@@ -26,6 +26,8 @@ function runtimeConfig(instances, services = 1) {
 export const targets = {
   'hono-runtime (1 instance)': () => [binary, ['serve', runtimeConfig(1)]],
   'hono-runtime (4 instances)': () => [binary, ['serve', runtimeConfig(4)]],
+  'go + chi': () => [`${root}bench/dist/go-chi`, []],
+  'go + chi (1 core)': () => ['env', ['GOMAXPROCS=1', `${root}bench/dist/go-chi`]],
   node: () => ['node', [`${root}bench/dist/node.js`]],
   'node + express': () => ['node', [`${root}bench/express.mjs`]],
   bun: () => ['bun', [`${root}bench/dist/bun.js`]],

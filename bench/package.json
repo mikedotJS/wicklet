@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/runtime.ts src/node.ts src/bun.ts src/deno.ts src/crash.ts --bundle --format=esm --platform=neutral --main-fields=module,main --target=es2023 --outdir=dist --external:node:* --external:bun:* --log-level=warning",
+    "build": "esbuild src/runtime.ts src/node.ts src/bun.ts src/deno.ts src/crash.ts --bundle --format=esm --platform=neutral --main-fields=module,main --target=es2023 --outdir=dist --external:node:* --external:bun:* --log-level=warning && go -C go build -trimpath -ldflags='-s -w' -o ../dist/go-chi .",
     "bench": "npm run build && node run.mjs && node recreate.mjs",
     "soak": "npm run build && node soak.mjs && SOAK_INSTANCES=1 node soak.mjs"
   },
